@@ -112,7 +112,8 @@ func newDoctorCommand(app *application.App, api, profile *string) *cobra.Command
 						return fmt.Errorf("--test-session cannot be combined with --%s", flag)
 					}
 				}
-				_, err := fmt.Fprintln(cmd.OutOrStdout(), "Paste this entire prompt in the affected Codex, Claude Code, GitHub Copilot CLI, or Antigravity CLI chat:\n\n"+doctor.SessionPrompt)
+				// Published Node wrappers compare and print this exact text independently.
+				_, err := fmt.Fprintln(cmd.OutOrStdout(), "Paste this entire prompt in the affected Codex, Claude Code, or GitHub Copilot CLI chat:\n\n"+doctor.SessionPrompt)
 				return err
 			}
 			if upload && noUpload {

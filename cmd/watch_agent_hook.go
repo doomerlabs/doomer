@@ -118,6 +118,9 @@ func newAgentWatchHookCommand() *cobra.Command {
 				if event == "PreInvocation" {
 					result = antigravityInject(message)
 				}
+				if watching.Read(filepath.Join(home, "state.json"), &state) == nil && state.Managed != nil {
+					result["managedDoomerError"] = err.Error()
+				}
 			} else if agent == "copilot" {
 				message := "Doomer Quick review was not completed: " + err.Error()
 				c.PrintErrln(message)
@@ -131,7 +134,7 @@ func newAgentWatchHookCommand() *cobra.Command {
 			}
 		}
 		if agent == antigravityAgent && (event == "Stop" || event == "PreToolUse") && result["decision"] == nil {
-			result = map[string]any{"decision": "allow"}
+			result["decision"] = "allow"
 		}
 		return json.NewEncoder(c.OutOrStdout()).Encode(result)
 	}

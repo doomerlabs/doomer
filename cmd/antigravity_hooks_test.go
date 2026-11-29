@@ -1,12 +1,37 @@
 package cmd
 
 import (
+	"bytes"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestAntigravityManagedHookErrorIncludesNativeDecision(t *testing.T) {
+	home := t.TempDir()
+	if err := os.WriteFile(filepath.Join(home, "state.json"), []byte(`{"managed":{"agents":["antigravity"]}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	command := newAgentWatchHookCommand()
+	command.SetArgs([]string{"--manager-home", home, "--agent", "antigravity", "--event", "PreToolUse"})
+	command.SetIn(strings.NewReader("invalid JSON"))
+	command.SetOut(&output)
+	command.SetErr(io.Discard)
+	if err := command.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	var result map[string]any
+	if err := json.Unmarshal(output.Bytes(), &result); err != nil {
+		t.Fatalf("hook did not emit JSON: %s (%v)", output.Bytes(), err)
+	}
+	if result["decision"] != "allow" || result["managedDoomerError"] == nil {
+		t.Fatalf("hook omitted native decision or managed error: %v", result)
+	}
+}
 
 func TestAntigravityIdentifiesRealTurnsAndFinalReplies(t *testing.T) {
 	home, err := os.UserHomeDir()
