@@ -28,7 +28,11 @@ func excludeCopilotProjectHook(file string) error {
 	if filepath.Base(github) != ".github" || filepath.Base(filepath.Dir(file)) != "hooks" {
 		return nil
 	}
-	repo := filepath.Dir(github)
+	return excludeLocalProjectHook(filepath.Dir(github), copilotProjectHookPath, "Copilot")
+}
+
+func excludeLocalProjectHook(repo, relative, agent string) error {
+	file := filepath.Join(repo, filepath.FromSlash(relative))
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	git := func(args ...string) ([]byte, error) {
@@ -43,27 +47,27 @@ func excludeCopilotProjectHook(file string) error {
 	}
 	root, err := watching.Root(ctx, repo)
 	if err != nil {
-		return fmt.Errorf("resolve the Copilot project hook checkout: %w", err)
+		return fmt.Errorf("resolve the %s project hook checkout: %w", agent, err)
 	}
 	if root != repo {
-		return fmt.Errorf("Copilot project hook must be at the Git checkout root: %s", file)
+		return fmt.Errorf("%s project hook must be at the Git checkout root: %s", agent, file)
 	}
-	for _, path := range []string{github, filepath.Dir(file)} {
+	for path := filepath.Dir(file); path != repo; path = filepath.Dir(path) {
 		info, err := os.Lstat(path)
 		if !errors.Is(err, os.ErrNotExist) && (err != nil || !info.IsDir()) {
-			return fmt.Errorf("Copilot project hook directory must be a local directory: %s", path)
+			return fmt.Errorf("%s project hook directory must be a local directory: %s", agent, path)
 		}
 	}
 	info, err := os.Lstat(file)
 	if !errors.Is(err, os.ErrNotExist) && (err != nil || !info.Mode().IsRegular()) {
-		return fmt.Errorf("Copilot project hook must be a regular file: %s", file)
+		return fmt.Errorf("%s project hook must be a regular file: %s", agent, file)
 	}
-	tracked, err := git("ls-files", "--", copilotProjectHookPath, copilotProjectHookPath+".before-doomer-node-*")
+	tracked, err := git("ls-files", "--", relative, relative+".before-doomer-node-*")
 	if err != nil {
 		return fmt.Errorf("check Copilot project hook paths: %w", err)
 	}
 	if len(tracked) != 0 {
-		return fmt.Errorf("Copilot project hook path is already tracked: %s", file)
+		return fmt.Errorf("%s project hook path is already tracked: %s", agent, file)
 	}
 	path, err := git("rev-parse", "--path-format=absolute", "--git-path", "info/exclude")
 	if err != nil {
@@ -83,18 +87,18 @@ func excludeCopilotProjectHook(file string) error {
 		return err
 	}
 	// The suffix also covers Doomer lock files and configuration backups.
-	pattern := "/" + copilotProjectHookPath + "*"
+	pattern := "/" + relative + "*"
 	if !strings.Contains("\n"+string(data)+"\n", "\n"+pattern+"\n") {
 		data = append(data, []byte("\n"+pattern+"\n")...)
 		if err := writeNPMFile(exclude, data, 0600); err != nil {
 			return err
 		}
 	}
-	if _, err := git("check-ignore", "--quiet", "--", copilotProjectHookPath); err != nil {
-		return fmt.Errorf("Git does not ignore the local Copilot hook %s: %w", file, err)
+	if _, err := git("check-ignore", "--quiet", "--", relative); err != nil {
+		return fmt.Errorf("Git does not ignore the local %s hook %s: %w", agent, file, err)
 	}
-	if _, err := git("check-ignore", "--quiet", "--", copilotProjectHookPath+".before-doomer-node-copy"); err != nil {
-		return fmt.Errorf("Git does not ignore local Copilot hook backups for %s: %w", file, err)
+	if _, err := git("check-ignore", "--quiet", "--", relative+".before-doomer-node-copy"); err != nil {
+		return fmt.Errorf("Git does not ignore local %s hook backups for %s: %w", agent, file, err)
 	}
 	return nil
 }
@@ -118,6 +122,9 @@ func copilotHome(home string) string {
 }
 
 func npmValidateAgentHooks(config npmJSONObject, agent string) (npmJSONObject, error) {
+	if agent == antigravityAgent {
+		return config, nil
+	}
 	if agent != "copilot" {
 		return npmValidateHooks(config)
 	}

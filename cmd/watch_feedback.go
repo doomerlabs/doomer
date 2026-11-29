@@ -587,7 +587,7 @@ func watchDirectoryInstructions(executable, key, agent string, directory ...stri
 		scope = fmt.Sprintf("Watch root: %q. ", directory[0]) + scope
 	}
 	manual := "Before editing a repository outside this session's working directory, attempt registration with "
-	if agent == "codex" || agent == "copilot" {
+	if agent == "codex" || agent == "copilot" || agent == antigravityAgent {
 		scope += "Doomer automatically registers approved repositories named by file edits and shell write targets outside the watch root. "
 		manual = "If a tool hides the edit path, such as in an opaque script, attempt registration before editing with "
 	}

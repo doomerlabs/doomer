@@ -1,4 +1,5 @@
 BINARY := bin/doomer
+CGO_ENABLED ?= 0
 DEV_BIN_DIR ?= $(HOME)/.local/bin
 VERSION ?= dev
 COMMIT ?= $(shell git rev-parse --short=12 HEAD 2>/dev/null || printf unknown)
@@ -8,10 +9,11 @@ LDFLAGS := -X $(VERSION_PKG).Version=$(VERSION) -X $(VERSION_PKG).Commit=$(COMMI
 
 .PHONY: build dev test verify ci clean
 
-# Builds are secret-free; release metadata is stamped explicitly.
+# Match the portable release build by default so development binaries also
+# run inside agent sandboxes that do not mount the host dynamic loader.
 build:
 	mkdir -p $(dir $(BINARY))
-	go build -trimpath -ldflags='$(LDFLAGS)' -o $(BINARY) .
+	CGO_ENABLED=$(CGO_ENABLED) go build -trimpath -ldflags='$(LDFLAGS)' -o $(BINARY) .
 
 # Replace the development executable without overwriting running watches.
 dev: build

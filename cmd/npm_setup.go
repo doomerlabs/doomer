@@ -27,7 +27,8 @@ import (
 type npmSetupOptions struct {
 	home, executable, version, source, digest, packageVersion, node, npm, skillSource          string
 	agents, claudeDecision, codexDecision, proposal, mode, defaultSkillSource, skillsNPMOption string
-	noHooks, approveUploads, interactive, copilotProjectHooks                                  bool
+	agyPermission                                                                              string
+	noHooks, approveUploads, interactive, copilotProjectHooks, agyProjectHooks                 bool
 }
 
 type npmSetupState map[string]json.RawMessage
@@ -146,6 +147,8 @@ func newNPMSetupCommand() *cobra.Command {
 	f.StringVar(&o.codexDecision, "reviewer-policy", "", "scoped Codex policy decision")
 	f.StringVar(&o.proposal, "reviewer-policy-proposal", "", "reviewed Codex proposal digest")
 	f.BoolVar(&o.noHooks, "no-hooks", false, "CLI-only installation")
+	f.StringVar(&o.agyPermission, "antigravity-review-permission", "", "approve only Doomer review commands in an active Antigravity turn (allow or decline)")
+	f.BoolVar(&o.agyProjectHooks, "antigravity-project-hooks", false, "install Antigravity hooks only in the current Git checkout")
 	f.BoolVar(&o.copilotProjectHooks, "copilot-project-hooks", false, "install Copilot hooks only in the current Git checkout")
 	f.BoolVar(&o.approveUploads, "approve-uploads", false, "approve Doomer uploads")
 	f.BoolVar(&o.interactive, "interactive", false, "bootstrap has an interactive terminal")
@@ -157,7 +160,7 @@ type npmSetupPrompt struct {
 	output io.Writer
 }
 
-var npmAgents = []string{"claude", "codex", "copilot"}
+var npmAgents = []string{"claude", "codex", "copilot", antigravityAgent}
 
 func setupAgents(c *cobra.Command, o npmSetupOptions, saved []string, p npmSetupPrompt) ([]string, error) {
 	if o.mode == "update" {
@@ -174,27 +177,31 @@ func setupAgents(c *cobra.Command, o npmSetupOptions, saved []string, p npmSetup
 				continue
 			}
 			if !slices.Contains(npmAgents, agent) {
-				return nil, fmt.Errorf("supported agents are claude, codex and copilot")
+				return nil, fmt.Errorf("supported agents are claude, codex, copilot, and antigravity")
 			}
 			if !slices.Contains(selected, agent) {
 				selected = append(selected, agent)
 			}
 		}
 		if len(selected) == 0 {
-			return nil, fmt.Errorf("supported agents are claude, codex and copilot; use --no-hooks for CLI-only setup")
+			return nil, fmt.Errorf("supported agents are claude, codex, copilot, and antigravity; use --no-hooks for CLI-only setup")
 		}
 		return selected, nil
 	}
 	if len(saved) == 0 {
 		for _, agent := range npmAgents {
-			if _, err := exec.LookPath(agent); err == nil {
+			command := agent
+			if agent == antigravityAgent {
+				command = "agy"
+			}
+			if _, err := exec.LookPath(command); err == nil {
 				saved = append(saved, agent)
 			}
 		}
 	}
 	if !o.interactive {
 		if len(saved) == 0 {
-			return nil, fmt.Errorf("no supported agents detected; choose --agent claude,codex,copilot or --no-hooks")
+			return nil, fmt.Errorf("no supported agents detected; choose --agent claude,codex,copilot,antigravity or --no-hooks")
 		}
 		return saved, nil
 	}
@@ -241,6 +248,24 @@ func runNPMSetup(c *cobra.Command, o npmSetupOptions) error {
 	}
 	if o.copilotProjectHooks && (o.mode == "update" || !slices.Contains(selected, "copilot")) {
 		return fmt.Errorf("--copilot-project-hooks requires selecting copilot during install or onboard")
+	}
+	if (o.agyPermission != "" || o.agyProjectHooks) && !slices.Contains(selected, antigravityAgent) {
+		return fmt.Errorf("Antigravity setup options require selecting antigravity")
+	}
+	if o.agyPermission != "" && o.agyPermission != "allow" && o.agyPermission != "decline" {
+		return fmt.Errorf("--antigravity-review-permission requires allow or decline")
+	}
+	if o.agyProjectHooks && o.mode == "update" {
+		return fmt.Errorf("--antigravity-project-hooks requires install or onboard")
+	}
+	if o.interactive && slices.Contains(selected, antigravityAgent) && o.mode != "update" && o.agyPermission == "" && old.AntigravityPermission == "" {
+		choice, err := p.choose(c, "Allow Doomer Quick Review commands for active Antigravity turns?", []npmChoice{
+			{"allow", "Allow Doomer review commands"}, {"decline", "Keep Antigravity's normal prompts"},
+		}, 1, nil)
+		if err != nil {
+			return err
+		}
+		o.agyPermission = choice
 	}
 	if o.claudeDecision != "" && !slices.Contains(selected, "claude") {
 		return fmt.Errorf("--claude-review-permission requires selecting claude")
@@ -335,7 +360,9 @@ func runNPMSetup(c *cobra.Command, o npmSetupOptions) error {
 		}
 		settings.files["copilot"] = []string{filepath.Join(project, copilotProjectHookPath)}
 	} else if slices.Contains(selected, "copilot") && (o.mode == "update" || os.Getenv("COPILOT_HOME") == "") {
-		if err := settings.useRecordedCopilotProfiles(state); err != nil {
+		if err := settings.useRecordedProfiles(state, "copilot", func(file string) bool {
+			return filepath.Base(file) == copilotHookFilename && filepath.Base(filepath.Dir(file)) == "hooks"
+		}); err != nil {
 			return err
 		}
 	}
@@ -343,6 +370,24 @@ func runNPMSetup(c *cobra.Command, o npmSetupOptions) error {
 		for _, file := range settings.files["copilot"] {
 			if err := excludeCopilotProjectHook(file); err != nil {
 				return err
+			}
+		}
+	}
+	if slices.Contains(selected, antigravityAgent) {
+		if o.agyProjectHooks {
+			project, err := watching.Root(c.Context(), directory)
+			if err != nil {
+				return fmt.Errorf("Antigravity project hooks require a Git checkout: %w", err)
+			}
+			settings.files[antigravityAgent] = []string{filepath.Join(project, antigravityProjectHookPath)}
+		} else if err := settings.useRecordedProfiles(state, antigravityAgent, isAntigravityHookFile); err != nil {
+			return err
+		}
+		for _, file := range settings.files[antigravityAgent] {
+			if filepath.Base(filepath.Dir(file)) == ".agents" {
+				if err := excludeLocalProjectHook(filepath.Dir(filepath.Dir(file)), antigravityProjectHookPath, "Antigravity"); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -445,6 +490,9 @@ func commitNPMSetup(o npmSetupOptions, state npmSetupState, old agentHookState, 
 	}
 	if o.mode != "update" {
 		state.set("api", api)
+	}
+	if o.agyPermission != "" {
+		state.set("antigravityReviewPermission", o.agyPermission)
 	}
 	state.set("installer", "go")
 	state.set("cliVersion", o.packageVersion)
@@ -611,6 +659,8 @@ func execNPMSkill(ctx context.Context, o npmSetupOptions, agents []string, sourc
 			agent = "claude-code"
 		} else if agent == "copilot" {
 			agent = "github-copilot"
+		} else if agent == antigravityAgent {
+			agent = "antigravity-cli"
 		}
 		args = append(args, agent)
 	}

@@ -63,10 +63,10 @@ func browserHookChecks(report map[string]any) []string {
 	for _, config := range configs {
 		entry, _ := config.(map[string]any)
 		agent, _ := entry["active_profile_agent"].(string)
-		if agent != "codex" && agent != "claude" && agent != "copilot" {
+		if agent != "codex" && agent != "claude" && agent != "copilot" && agent != antigravityAgent {
 			continue
 		}
-		if agent == "copilot" && entry["duplicate_installation"] == true {
+		if entry["duplicate_installation"] == true {
 			checks = append(checks, "hooks_conflict")
 			continue
 		}
