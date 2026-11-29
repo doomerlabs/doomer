@@ -292,6 +292,7 @@ func (c collector) hooks() []any {
 		result = append(result, c.hook(root, "settings.json"))
 	}
 	result = append(result, c.copilotHooks()...)
+	result = append(result, c.antigravityHooks()...)
 	for _, agent := range []string{"codex", "claude"} {
 		path := watch.HookFile(c.home, agent)
 		for _, config := range result {

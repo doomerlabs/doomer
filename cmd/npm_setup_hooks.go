@@ -56,9 +56,10 @@ func npmAgentSettings(o npmSetupOptions, selected []string) (npmSettings, error)
 	s := npmSettings{
 		agents: selected, owner: owner,
 		files: map[string][]string{
-			"claude":  {filepath.Join(claude, "settings.json")},
-			"codex":   {filepath.Join(codex, "hooks.json")},
-			"copilot": {filepath.Join(copilot, "hooks", copilotHookFilename)},
+			"claude":         {filepath.Join(claude, "settings.json")},
+			"codex":          {filepath.Join(codex, "hooks.json")},
+			"copilot":        {filepath.Join(copilot, "hooks", copilotHookFilename)},
+			antigravityAgent: {filepath.Join(home, ".gemini", "config", "hooks.json")},
 		},
 		skillDirs: []string{
 			filepath.Join(home, ".agents", "skills", "doomer"),
@@ -68,6 +69,9 @@ func npmAgentSettings(o npmSetupOptions, selected []string) (npmSettings, error)
 	}
 	if slices.Contains(selected, "copilot") {
 		s.skillDirs = append(s.skillDirs, filepath.Join(copilot, "skills", "doomer"))
+	}
+	if slices.Contains(selected, antigravityAgent) {
+		s.skillDirs = append(s.skillDirs, filepath.Join(home, ".gemini", "config", "skills", "doomer"))
 	}
 	if !slices.Contains(selected, "codex") {
 		return s, nil
@@ -117,22 +121,23 @@ func (s npmSettings) skillPresent() bool {
 	}
 	return (!slices.Contains(s.agents, "claude") || has(1)) &&
 		(!slices.Contains(s.agents, "codex") || has(0) || has(2)) &&
-		(!slices.Contains(s.agents, "copilot") || has(0) || has(3))
+		(!slices.Contains(s.agents, "copilot") || has(0) || has(3)) &&
+		(!slices.Contains(s.agents, antigravityAgent) || npmSkillExists(filepath.Join(s.skillDirs[len(s.skillDirs)-1], "SKILL.md")))
 }
 
-func (s npmSettings) useRecordedCopilotProfiles(state npmSetupState) error {
+func (s npmSettings) useRecordedProfiles(state npmSetupState, agent string, matches func(string) bool) error {
 	var recorded []string
 	if err := state.get("hookFiles", &recorded); err != nil {
 		return err
 	}
 	var profiles []string
 	for _, file := range recorded {
-		if filepath.IsAbs(file) && filepath.Base(file) == copilotHookFilename && filepath.Base(filepath.Dir(file)) == "hooks" {
+		if filepath.IsAbs(file) && matches(file) {
 			profiles = appendUnique(profiles, file)
 		}
 	}
 	if len(profiles) > 0 {
-		s.files["copilot"] = profiles
+		s.files[agent] = profiles
 	}
 	return nil
 }
@@ -204,6 +209,11 @@ func (s npmSettings) validate() error {
 			config, _, err := npmReadSettings(file)
 			if err != nil {
 				return err
+			}
+			if agent == antigravityAgent {
+				if _, err := mergeAntigravityHooks(config, s.owner, ""); err != nil {
+					return fmt.Errorf("%s: %w", file, err)
+				}
 			}
 			if _, err := npmValidateAgentHooks(config, agent); err != nil {
 				return fmt.Errorf("%s: %w", file, err)
@@ -398,7 +408,12 @@ func configureNPMHookFile(file, agent, owner, command string, inspect func(npmJS
 		command = checkedCommand
 	}
 	changed := false
-	if agent == "copilot" {
+	if agent == antigravityAgent {
+		changed, err = mergeAntigravityHooks(config, owner, command)
+		if err != nil {
+			return false, err
+		}
+	} else if agent == "copilot" {
 		changed = mergeCopilotHooks(hooks, owner, command)
 		if _, present := config["version"]; !present {
 			config["version"] = 1
@@ -410,7 +425,9 @@ func configureNPMHookFile(file, agent, owner, command string, inspect func(npmJS
 	if !changed {
 		return false, nil
 	}
-	config["hooks"] = hooks
+	if agent != antigravityAgent {
+		config["hooks"] = hooks
+	}
 	if before != nil {
 		backup := fmt.Sprintf("%s.before-doomer-node-%d", file, time.Now().UnixMilli())
 		if err := writeNPMFile(backup, before, 0600); err != nil {

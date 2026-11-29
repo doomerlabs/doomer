@@ -161,7 +161,7 @@ func serve(ctx context.Context, listener, hookListener net.Listener, cfg Config,
 		return err
 	}
 	defer w.watcher.Close()
-	var copilotContextClaimed atomic.Bool
+	var hookHandoffClaimed atomic.Bool
 	startListener := func(listener net.Listener, key string, hook bool) {
 		if listener == nil {
 			return
@@ -185,7 +185,7 @@ func serve(ctx context.Context, listener, hookListener net.Listener, cfg Config,
 					}
 					if hook {
 						switch req.Operation {
-						case "status", "claim-copilot-context", "cancel", "add", "finish", "notice-reply":
+						case "status", "claim-copilot-context", "claim-antigravity-stop", "cancel", "add", "finish", "notice-reply":
 						default:
 							return
 						}
@@ -210,8 +210,8 @@ func serve(ctx context.Context, listener, hookListener net.Listener, cfg Config,
 						_ = json.NewEncoder(conn).Encode(response)
 						return
 					}
-					if req.Operation == "claim-copilot-context" && hook {
-						_ = json.NewEncoder(conn).Encode(Response{Ready: copilotContextClaimed.CompareAndSwap(false, true), ControlKey: cfg.ControlKey, Directory: cfg.Directory})
+					if hook && (req.Operation == "claim-copilot-context" && cfg.Agent == "copilot" || req.Operation == "claim-antigravity-stop" && cfg.Agent == "antigravity") {
+						_ = json.NewEncoder(conn).Encode(Response{Ready: hookHandoffClaimed.CompareAndSwap(false, true), ControlKey: cfg.ControlKey, Directory: cfg.Directory})
 						return
 					}
 					if req.Operation == "assessment-denied" && req.AssessmentID == "" {

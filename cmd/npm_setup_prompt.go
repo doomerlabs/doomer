@@ -73,10 +73,10 @@ func (p npmSetupPrompt) choose(c *cobra.Command, label string, choices []npmChoi
 }
 
 func pickNPMSetupAgents(c *cobra.Command, selected []string, p npmSetupPrompt) ([]string, error) {
-	choices := []npmChoice{{"codex", ""}, {"claude", ""}, {"copilot", ""}, {"continue", "Continue"}}
+	choices := []npmChoice{{"codex", ""}, {"claude", ""}, {"copilot", ""}, {antigravityAgent, ""}, {"continue", "Continue"}}
 	continueIndex := len(choices) - 1
 	refresh := func() {
-		for i, label := range []string{"Codex", "Claude Code", "GitHub Copilot CLI"} {
+		for i, label := range []string{"Codex", "Claude Code", "GitHub Copilot CLI", "Antigravity CLI"} {
 			status := "[ ]"
 			if slices.Contains(selected, choices[i].value) {
 				status = "[✓]"

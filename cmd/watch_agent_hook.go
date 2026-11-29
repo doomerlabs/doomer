@@ -36,12 +36,13 @@ type agentHookState struct {
 	Managed *struct {
 		Agents []string `json:"agents"`
 	} `json:"managed"`
-	CodexPolicies  []nodeCodexPolicy  `json:"codexPolicies"`
-	Version        int                `json:"version"`
-	API            string             `json:"api"`
-	Identities     map[string]string  `json:"identities"`
-	CredentialDirs map[string]string  `json:"credentialDirs"`
-	Grants         []agentUploadGrant `json:"grants"`
+	CodexPolicies         []nodeCodexPolicy  `json:"codexPolicies"`
+	Version               int                `json:"version"`
+	API                   string             `json:"api"`
+	Identities            map[string]string  `json:"identities"`
+	CredentialDirs        map[string]string  `json:"credentialDirs"`
+	AntigravityPermission string             `json:"antigravityReviewPermission"`
+	Grants                []agentUploadGrant `json:"grants"`
 }
 
 type nodeCodexPolicy struct {
@@ -111,7 +112,13 @@ func newAgentWatchHookCommand() *cobra.Command {
 		result, err := runAgentWatchHook(c, home, agent, event)
 		if err != nil {
 			var state agentHookState
-			if agent == "copilot" {
+			if agent == antigravityAgent {
+				message := "Doomer Quick review was not completed: " + err.Error()
+				c.PrintErrln(message)
+				if event == "PreInvocation" {
+					result = antigravityInject(message)
+				}
+			} else if agent == "copilot" {
 				message := "Doomer Quick review was not completed: " + err.Error()
 				c.PrintErrln(message)
 				if event == "postToolUse" {
@@ -123,12 +130,15 @@ func newAgentWatchHookCommand() *cobra.Command {
 				result = map[string]any{"systemMessage": "Doomer Quick review was not completed: " + err.Error()}
 			}
 		}
+		if agent == antigravityAgent && (event == "Stop" || event == "PreToolUse") && result["decision"] == nil {
+			result = map[string]any{"decision": "allow"}
+		}
 		return json.NewEncoder(c.OutOrStdout()).Encode(result)
 	}
 	c.Flags().StringVar(&home, "manager-home", "", "installer state directory")
 	c.Flags().StringVar(&agent, "agent", "", "coding agent identity")
 	c.Flags().StringVar(&owner, "owner", "", "installer ownership marker")
-	c.Flags().StringVar(&event, "event", "", "Copilot hook event")
+	c.Flags().StringVar(&event, "event", "", "native hook event")
 	return c
 }
 
@@ -143,8 +153,17 @@ func runAgentWatchHook(c *cobra.Command, home, agent string, event ...string) (m
 	}
 	var input watching.HookInput
 	var transcript string
+	var agy antigravityHook
 	if agent == "copilot" && len(event) == 1 {
 		input, transcript, err = decodeCopilotHook(raw, event[0])
+	} else if agent == antigravityAgent {
+		agy, input, err = decodeAntigravityHook(raw)
+		if len(event) != 1 || agy.Event != event[0] {
+			return empty, fmt.Errorf("unexpected Antigravity event")
+		}
+		if agy.Event == "Stop" || agy.Event == "PreToolUse" {
+			empty = map[string]any{"decision": "allow"}
+		}
 	} else {
 		err = json.Unmarshal(raw, &input)
 	}
@@ -179,7 +198,11 @@ func runAgentWatchHook(c *cobra.Command, home, agent string, event ...string) (m
 			// Copilot displays the Stop continuation, but discards prompt-hook output.
 			return empty, watching.Write(copilotProbe, true)
 		}
-		return runAgentSessionProbe(c, home, agent, input.CWD), nil
+		probe := runAgentSessionProbe(c, home, agent, input.CWD)
+		if agent == antigravityAgent {
+			return antigravityProbeOutput(probe), nil
+		}
+		return probe, nil
 	}
 	turn := input.Turn
 	if turn == "" {
@@ -188,11 +211,16 @@ func runAgentWatchHook(c *cobra.Command, home, agent string, event ...string) (m
 	id := hookIdentity{Namespace: home, Agent: agent, Session: input.Session, Turn: turn}
 	switch input.Event {
 	case "PreToolUse":
-		if agent == "codex" || agent == "copilot" {
+		if agent == antigravityAgent && agy.Tool.Name == "run_command" {
+			if antigravityApproveCommand(c.Context(), home, id.Key(), agy) {
+				return map[string]any{"decision": "auto_approve"}, nil
+			}
+		}
+		if agent == "codex" || agent == "copilot" || agent == antigravityAgent {
 			failures := registerAgentEditRepositories(c.Context(), id.Key(), input)
 			if len(failures) > 0 {
 				message := "Doomer Quick review could not cover these edit targets. " + strings.Join(failures, ", ")
-				if agent == "copilot" {
+				if agent == "copilot" || agent == antigravityAgent {
 					c.PrintErrln(message)
 					return empty, nil
 				}
@@ -236,7 +264,16 @@ func runAgentWatchHook(c *cobra.Command, home, agent string, event ...string) (m
 		if !live {
 			return empty, nil
 		}
+		if agent == antigravityAgent && operation == "finish" {
+			// Some agy builds keep continuationActive false even when they
+			// re-enter the model from Stop. The watcher owns a second guard.
+			claim, err := livewatch.Call(ctx, id.Key(), "claim-antigravity-stop")
+			input.StopActive = input.StopActive || err != nil || !claim.Ready
+		}
 		result, err := livewatch.Call(ctx, id.Key(), operation)
+		if err != nil && agent == antigravityAgent && input.Event == "Stop" {
+			return antigravityStopError("Doomer Quick review was not completed: "+err.Error(), input.StopActive), nil
+		}
 		if err != nil {
 			return empty, err
 		}
@@ -272,6 +309,16 @@ func runAgentWatchHook(c *cobra.Command, home, agent string, event ...string) (m
 					}
 				}
 				return claudeStopFeedback(result, id.Key(), input.StopActive), nil
+			}
+			if agent == antigravityAgent {
+				report := makeFeedbackReport(result)
+				if input.StopActive && (!report.Complete || report.NoticesPending) {
+					c.PrintErrln("Doomer Quick review has unresolved work or an undelivered advisory.")
+					if _, err := livewatch.Call(ctx, id.Key(), "cancel"); err != nil {
+						return empty, err
+					}
+				}
+				return antigravityStopFeedback(report.Complete, report.NoticesPending, input.StopActive, report.Errors, watcher.ControlKey), nil
 			}
 			if agent == "copilot" {
 				report := makeFeedbackReport(result)
@@ -334,8 +381,8 @@ func runAgentWatchHook(c *cobra.Command, home, agent string, event ...string) (m
 		prompt = prompt[:4000]
 	}
 	cfg := watchConfiguration{Config: livewatch.Config{RequireHypotheses: true, ID: rand.Text(), ControlKey: id.Key(), Directory: directory, Agent: agent, Request: &adversarylabs.WorkspaceUserRequest{Prompt: string(prompt), SessionID: input.Session, TurnID: requestTurn}}, ManagerHome: home}
-	if agent == "copilot" {
-		// Copilot only supplies a session ID to its hooks. Keep that routing
+	if agent == "copilot" || agent == antigravityAgent {
+		// These hosts only supply session identity to their tool and Stop hooks. Keep that routing
 		// socket private and give the agent a fresh control key each turn.
 		cfg.HookKey = cfg.ControlKey
 		cfg.ControlKey = livewatch.Key(rand.Text())
@@ -362,6 +409,9 @@ func runAgentWatchHook(c *cobra.Command, home, agent string, event ...string) (m
 			}
 			if agent == "copilot" {
 				return empty, nil // Deliver context after the first tool, not in the prompt hook.
+			}
+			if agent == antigravityAgent {
+				return antigravityWatchContext(result.ControlKey, directory), nil
 			}
 			return watchAgentContextForAgent(id.Key(), agent, directory), nil
 		}

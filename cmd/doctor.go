@@ -112,7 +112,7 @@ func newDoctorCommand(app *application.App, api, profile *string) *cobra.Command
 						return fmt.Errorf("--test-session cannot be combined with --%s", flag)
 					}
 				}
-				_, err := fmt.Fprintln(cmd.OutOrStdout(), "Paste this entire prompt in the affected Codex, Claude Code, or GitHub Copilot CLI chat:\n\n"+doctor.SessionPrompt)
+				_, err := fmt.Fprintln(cmd.OutOrStdout(), "Paste this entire prompt in the affected Codex, Claude Code, GitHub Copilot CLI, or Antigravity CLI chat:\n\n"+doctor.SessionPrompt)
 				return err
 			}
 			if upload && noUpload {
@@ -214,6 +214,15 @@ func newDoctorCommand(app *application.App, api, profile *string) *cobra.Command
 					continue
 				}
 				fmt.Fprintf(cmd.OutOrStdout(), "%s hooks: %v; activation: %v (%s)\n", agent, item["installation"], item["activation"], item["path"])
+				if agent == antigravityAgent {
+					if item["duplicate_installation"] == true {
+						fmt.Fprintln(cmd.OutOrStdout(), "Multiple Doomer hook groups are active for this checkout. Keep one installation per Antigravity session.")
+					} else if item["installation"] != "installed" {
+						fmt.Fprintln(cmd.OutOrStdout(), "Run the Node manager's doctor --fix if Antigravity is selected, or onboard --agent antigravity to set it up.")
+					}
+					fmt.Fprintln(cmd.OutOrStdout(), "Verify the Doomer hooks in a fresh agy session with /hooks and use Doctor’s session test to check activation.")
+					continue
+				}
 				if agent == "copilot" {
 					if item["duplicate_installation"] == true {
 						fmt.Fprintf(cmd.OutOrStdout(), "Doomer hooks are also configured in the Copilot profile (%s). Keep one set for this session.\n", item["other_hook_path"])
