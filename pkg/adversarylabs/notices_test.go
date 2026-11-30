@@ -532,16 +532,60 @@ func TestManagedUpdateNoticeUsesLocalInstallationMode(t *testing.T) {
 	if notices := ValidNotices(envelope, time.Now()); len(notices) != 1 || notices[0].ManagedInstall {
 		t.Fatalf("wire notice set local installation mode: %+v", notices)
 	}
-	ctx := WithManagedInstallNoticeOutput(WithNoticeCollector(context.Background(), t.TempDir(), "https://example.test/api", nil))
-	ctx.Value(noticeContextKey{}).(*NoticeCollector).receive(envelope, "")
+	var terminal bytes.Buffer
+	ctx := WithManagedInstallNoticeOutput(WithNoticeCollector(context.Background(), t.TempDir(), "https://example.test/api", &terminal))
+	collector := ctx.Value(noticeContextKey{}).(*NoticeCollector)
+	for _, severity := range []string{"available", "recommended", "deprecated"} {
+		collector.receive(NoticeEnvelope{NoticeSchema, []ClientNotice{updateNotice(severity)}}, "")
+		FlushNotices(ctx)
+		if notices := NoticesFromContext(ctx); len(notices) != 0 || terminal.Len() != 0 {
+			t.Fatalf("managed %s notice was delivered: %+v, %q", severity, notices, terminal.String())
+		}
+	}
+	n = updateNotice("deprecated")
+	n.Blocking = true
+	collector.receive(NoticeEnvelope{NoticeSchema, []ClientNotice{n}}, "")
 	notices := NoticesFromContext(ctx)
-	if len(notices) != 1 || !notices[0].ManagedInstall {
-		t.Fatalf("local managed installation mode was lost: %+v", notices)
+	if len(notices) != 1 || !notices[0].ManagedInstall || !notices[0].NotifyUser {
+		t.Fatalf("blocking managed update notice was lost: %+v", notices)
 	}
 	for _, rendered := range []string{notices[0].DisplayMarkdown, AdvisoryTerminal(notices[0])} {
-		if !strings.Contains(rendered, "Contact your IT administrator for updates.") || strings.Contains(rendered, "npx @doomerlabs/doomer") {
+		if !strings.Contains(rendered, "Doomer update required") || strings.Contains(rendered, "Contact your IT administrator") || strings.Contains(rendered, "npx @doomerlabs/doomer") {
 			t.Fatal(rendered)
 		}
+	}
+}
+
+func TestManagedUpdateConfirmationSurvivesServiceRefreshAndIsDisplayedOnce(t *testing.T) {
+	const api = "https://example.test/api"
+	const installed = "2026.11.29.1-beta.1"
+	root, now := t.TempDir(), time.Now()
+	newContext := func(version string, at time.Time) context.Context {
+		ctx := WithManagedInstallNoticeOutput(WithNoticeCollector(context.Background(), root, api, nil))
+		return WithManagedUpdateConfirmation(ctx, version, at)
+	}
+	ctx := newContext(installed, now)
+	notices := NoticesFromContext(ctx)
+	if len(notices) != 1 || !notices[0].NotifyUser || !strings.Contains(notices[0].DisplayMarkdown, "Doomer automatically updated to version "+installed) {
+		t.Fatalf("missing confirmation: %+v", notices)
+	}
+	confirmation := notices[0]
+	if valid := ValidNotices(NoticeEnvelope{NoticeSchema, notices}, now); len(valid) != 0 {
+		t.Fatalf("service can supply a local confirmation: %+v", valid)
+	}
+	if err := AcknowledgeNotice(ctx, confirmation.ID, confirmation.Revision); err != nil {
+		t.Fatal(err)
+	}
+	ctx = newContext(installed, now)
+	ctx.Value(noticeContextKey{}).(*NoticeCollector).receive(NoticeEnvelope{Schema: NoticeSchema}, "")
+	if notices := NoticesFromContext(ctx); len(notices) != 1 || notices[0].NotifyUser {
+		t.Fatalf("confirmation repeated or was replaced by service refresh: %+v", notices)
+	}
+	if next := NoticesFromContext(newContext("2026.11.30.1-beta.1", now)); len(next) != 1 || !next[0].NotifyUser {
+		t.Fatalf("a later version should get its own confirmation: %+v", next)
+	}
+	if expired := NoticesFromContext(newContext(installed, now.Add(-maxNoticeSuppression))); len(expired) != 0 {
+		t.Fatalf("expired confirmation remained visible: %+v", expired)
 	}
 }
 

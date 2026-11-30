@@ -27,6 +27,7 @@ const (
 	mdmInstaller        = "/usr/sbin/installer"
 	mdmPkgutil          = "/usr/sbin/pkgutil"
 	mdmBootstrapReceipt = "com.doomerlabs.doomer.mdm.bootstrap"
+	mdmUpdateReceipt    = "last-automatic-update.json"
 	mdmProfiles         = "/usr/bin/profiles"
 )
 
@@ -60,6 +61,7 @@ func newMDMUpdateCommand() *cobra.Command {
 
 type mdmUpdater struct {
 	dir, origin string
+	scheduled   bool
 	client      *http.Client
 	readChannel func(context.Context) (string, error)
 	run         func(context.Context, string, ...string) ([]byte, error)
@@ -147,7 +149,49 @@ func (u mdmUpdater) update(ctx context.Context, manualChannel string) (string, e
 	if err := u.install(ctx, releaseURL+"Doomer-MDM-"+target+".pkg", manifest.PackageSHA256, target, active, profileChannel); err != nil {
 		return "", err
 	}
-	return "Installed managed Doomer " + target + " from the " + channel + " channel.", nil
+	status := "Installed managed Doomer " + target + " from the " + channel + " channel."
+	if u.scheduled && current != "" {
+		receipt := mdmInstalledUpdate{Version: target, InstalledAt: time.Now()}
+		if err := receipt.write(u.dir); err != nil {
+			status += " Could not record the update confirmation: " + err.Error()
+		}
+	}
+	return status, nil
+}
+
+type mdmInstalledUpdate struct {
+	Version     string    `json:"version"`
+	InstalledAt time.Time `json:"installed_at"`
+}
+
+func (receipt mdmInstalledUpdate) write(dir string) error {
+	f, err := os.CreateTemp(dir, ".mdm-update-receipt-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	err = json.NewEncoder(f).Encode(receipt)
+	if err == nil {
+		err = f.Chmod(0644)
+	}
+	if err := errors.Join(err, f.Close()); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), filepath.Join(dir, mdmUpdateReceipt))
+}
+
+func readMDMInstalledUpdate(dir, runningVersion string) mdmInstalledUpdate {
+	path := filepath.Join(dir, mdmUpdateReceipt)
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 1024 {
+		return mdmInstalledUpdate{}
+	}
+	data, err := os.ReadFile(path)
+	var receipt mdmInstalledUpdate
+	if err != nil || json.Unmarshal(data, &receipt) != nil || receipt.Version != runningVersion {
+		return mdmInstalledUpdate{}
+	}
+	return receipt
 }
 
 // macOS Installer writes the bootstrap receipt after postinstall succeeds.

@@ -16,6 +16,7 @@ import (
 	"github.com/doomerlabs/doomer/internal/doctor"
 	"github.com/doomerlabs/doomer/internal/livewatch"
 	"github.com/doomerlabs/doomer/internal/paths"
+	"github.com/doomerlabs/doomer/internal/version"
 	watching "github.com/doomerlabs/doomer/internal/watch"
 	"github.com/doomerlabs/doomer/pkg/adversarylabs"
 	"github.com/spf13/cobra"
@@ -264,6 +265,10 @@ func newForegroundWatchCommand() *cobra.Command {
 		ctx = adversarylabs.WithNoticeCollector(ctx, config.ManagerHome, config.API, io.Discard)
 		if state.Managed != nil {
 			ctx = adversarylabs.WithManagedInstallNoticeOutput(ctx)
+			if isMDMRuntimePath(mustExecutable()) {
+				receipt := readMDMInstalledUpdate(mdmSystemDir, version.Version)
+				ctx = adversarylabs.WithManagedUpdateConfirmation(ctx, receipt.Version, receipt.InstalledAt)
+			}
 		}
 		config.Notices = func() []adversarylabs.ClientNotice { return adversarylabs.NoticesFromContext(ctx) }
 		config.AcknowledgeNotice = func(id string, revision int) error { return adversarylabs.AcknowledgeNotice(ctx, id, revision) }

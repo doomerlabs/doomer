@@ -43,7 +43,7 @@ func runSystemMDMUpdate(ctx context.Context, out io.Writer, scheduled bool, chan
 	}
 	defer transport.CloseIdleConnections()
 	u := mdmUpdater{
-		dir: mdmSystemDir, origin: mdmReleaseOrigin, client: client,
+		dir: mdmSystemDir, origin: mdmReleaseOrigin, client: client, scheduled: scheduled,
 		readChannel: func(ctx context.Context) (string, error) {
 			return mdmDeviceChannel(ctx, runMDMSystemCommand, checkMDMSystemPath, mdmPreferences)
 		},
