@@ -103,12 +103,20 @@ func TestMDMDownloadOnlyBootstrapAcrossRuntimeReleases(t *testing.T) {
 	const next = "2026.11.20.1-beta.3"
 	f := newMDMUpdateFixture(t, "")
 	f.useDownloadOnlyBootstrap(t)
+	f.updater.scheduled = true
 	for _, version := range []string{mdmTestVersion, next} {
 		f.setTarget(version)
 		if _, err := f.updater.update(t.Context(), ""); err != nil {
 			t.Fatal(err)
 		}
 		f.assertActive(t, version)
+		receipt := readMDMInstalledUpdate(f.updater.dir, version)
+		if version == mdmTestVersion && receipt.Version != "" || version == next && (receipt.Version != next || receipt.InstalledAt.IsZero()) {
+			t.Fatalf("unexpected update confirmation for %s: %+v", version, receipt)
+		}
+	}
+	if old := readMDMInstalledUpdate(f.updater.dir, mdmTestVersion); old.Version != "" {
+		t.Fatalf("a process running the previous version sees the new confirmation: %+v", old)
 	}
 	fresh := newMDMUpdateFixture(t, "")
 	fresh.useDownloadOnlyBootstrap(t)
