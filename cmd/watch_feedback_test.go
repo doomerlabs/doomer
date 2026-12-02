@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -36,6 +37,63 @@ func TestCodexStopWarnsAboutUnansweredFindingsWithoutContinuing(t *testing.T) {
 	response.Findings[0].Disposition = &livewatch.Feedback{Status: "dismissed"}
 	if out := codexStopFeedback(response, false); len(out) != 0 {
 		t.Fatalf("recorded findings generated Stop feedback: %v", out)
+	}
+}
+
+func TestClaudeWatchUsesResponseFiles(t *testing.T) {
+	key := strings.Repeat("a", 64)
+	result := livewatch.Response{
+		Agent:              "claude",
+		HypothesisRequests: []livewatch.HypothesisRequest{{ID: "snapshot-request", Repository: "/repo", Diff: "+change"}},
+		Findings:           []livewatch.Finding{{ReviewID: "review", Lead: adversarylabs.WorkspaceLead{ID: "lead", Path: "file.go", Line: 12}}},
+	}
+	for _, tc := range []struct{ text, command, file string }{
+		{hypothesisInstructions(result, key), "watch hypotheses", "hypotheses.json"},
+		{feedbackInstructions(result, key), "watch findings respond", "findings.json"},
+	} {
+		want := "\n" + watching.Quote(watchFeedbackExecutable()) + " " + tc.command + " --control " + key + " --input-file /absolute/path/to/" + tc.file + "\n"
+		if !strings.Contains(tc.text, want) || strings.Contains(tc.text, "<<") {
+			t.Fatalf("expected a standalone file input command for %s", tc.command)
+		}
+		_, body, found := strings.Cut(tc.text, "Response JSON:\n")
+		payload, _, _ := strings.Cut(body, "\n\n")
+		if !found || !json.Valid([]byte(payload)) {
+			t.Fatalf("expected a separate JSON template for %s", tc.command)
+		}
+	}
+}
+
+func TestWatchResponseFileAndStdinValidation(t *testing.T) {
+	const payload = `{"request_id":"review-request","status":"incomplete","reason":"Could not inspect {\"quoted\":true}","hypotheses":[]}`
+	for _, input := range []struct {
+		name, json, wantError string
+	}{
+		{name: "valid", json: payload},
+		{name: "unknown field", json: `{"unknown":true}`, wantError: "unknown field"},
+		{name: "extra JSON", json: payload + `{}`, wantError: "expected one JSON value"},
+		{name: "oversized", json: payload + strings.Repeat(" ", 256<<10), wantError: "exceeds"},
+	} {
+		t.Run(input.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "review response.json")
+			if err := os.WriteFile(path, []byte(input.json), 0600); err != nil {
+				t.Fatal(err)
+			}
+			for _, file := range []string{"", path} {
+				stdin := strings.NewReader(input.json)
+				if file != "" {
+					stdin.Reset("stdin must not be read in file mode")
+				}
+				var response livewatch.HypothesisResponse
+				err := decodeWatchResponse(stdin, file, 256<<10, &response)
+				if input.wantError != "" {
+					if err == nil || !strings.Contains(err.Error(), input.wantError) {
+						t.Fatalf("input file %q: got %v, expected %q", file, err, input.wantError)
+					}
+				} else if err != nil || response.RequestID != "review-request" || response.Reason != `Could not inspect {"quoted":true}` {
+					t.Fatalf("input file %q: got %+v, error %v", file, response, err)
+				}
+			}
+		})
 	}
 }
 

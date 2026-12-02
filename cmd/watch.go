@@ -389,10 +389,10 @@ func newWatchCommand(app *application.App, api, profile *string) *cobra.Command 
 	hook.Flags().StringVar(&hookAgent, "agent", "other", "coding agent identity")
 	c.AddCommand(hook)
 	c.AddCommand(newAgentWatchHookCommand(), newWatchDiagnoseCommand())
-	var hypothesisState, hypothesisID, hypothesisControl string
+	var hypothesisState, hypothesisID, hypothesisControl, hypothesisInputFile string
 	hypotheses := &cobra.Command{Use: "hypotheses", Hidden: true, Args: cobra.NoArgs, RunE: func(c *cobra.Command, _ []string) error {
-		if hypothesisControl != "" {
-			return submitLiveHypotheses(c, hypothesisControl)
+		if hypothesisControl != "" || c.Flags().Changed("input-file") {
+			return submitLiveHypotheses(c, hypothesisControl, hypothesisInputFile)
 		}
 		expected, _, err := watchPaths(*api, *profile)
 		if err != nil || hypothesisState != expected {
@@ -410,6 +410,7 @@ func newWatchCommand(app *application.App, api, profile *string) *cobra.Command 
 		return watching.EmitHypotheses(ctx, expected, hypothesisID, cfg, c.InOrStdin(), c.OutOrStdout())
 	}}
 	hypotheses.Flags().StringVar(&hypothesisControl, "control", "", "watch control key supplied by the hook")
+	hypotheses.Flags().StringVar(&hypothesisInputFile, "input-file", "", "read response JSON from this file instead of stdin (requires --control)")
 	hypotheses.Flags().StringVar(&hypothesisState, "state", "", "private integration state directory")
 	hypotheses.Flags().StringVar(&hypothesisID, "request", "", "single-use edit request")
 	c.AddCommand(hypotheses)

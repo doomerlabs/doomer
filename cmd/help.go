@@ -110,8 +110,8 @@ Each command's --help shows its own commands, flags and examples.`
 		"bootstrap defer":        "Save a deferral of the current bootstrap revision in the selected scope",
 		"runtime-info":           "Print runtime protocol capabilities and the instruction digest as JSON",
 		"watch hook":             "Process watcher lifecycle hook JSON from stdin",
-		"watch hypotheses":       "Read edit hypotheses from stdin for a single-use watcher request",
-		"watch findings respond": "Read finding responses from stdin for a turn-scoped watcher request",
+		"watch hypotheses":       "Read edit hypotheses from a JSON file or stdin",
+		"watch findings respond": "Read finding responses from a JSON file or stdin",
 		"watch supervise":        "Run the managed background watcher supervisor for the supplied session",
 	} {
 		command, remaining, err := root.Find(strings.Fields(path))

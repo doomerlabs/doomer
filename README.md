@@ -138,7 +138,7 @@ Use the current hook's control key when adding an outside repository:
 doomer watch add /path/to/another-repo --control CONTROL_KEY
 doomer watch results --control CONTROL_KEY
 doomer watch findings ls --control CONTROL_KEY
-doomer watch findings respond --control CONTROL_KEY < decisions.json
+doomer watch findings respond --control CONTROL_KEY --input-file /path/to/decisions.json
 ```
 
 Repeated registration preserves the baseline and pending reviews. Registration
