@@ -26,12 +26,24 @@ func TestValidateBaseURL(t *testing.T) {
 }
 
 func TestNewHTTPClientIsBounded(t *testing.T) {
-	client := NewHTTPClient()
-	if client == http.DefaultClient || client.Timeout != 2*time.Minute {
-		t.Fatalf("client=%p default=%p timeout=%s", client, http.DefaultClient, client.Timeout)
-	}
-	if _, ok := client.Transport.(apiRetryTransport); !ok {
-		t.Fatalf("transport = %T, want apiRetryTransport", client.Transport)
+	for _, check := range []struct {
+		client           *http.Client
+		timeout, headers time.Duration
+	}{
+		{NewHTTPClient(), 2 * time.Minute, 30 * time.Second},
+		{NewStreamingHTTPClient(), 0, 0},
+	} {
+		if check.client == http.DefaultClient || check.client.Timeout != check.timeout {
+			t.Fatalf("client=%p default=%p timeout=%s", check.client, http.DefaultClient, check.client.Timeout)
+		}
+		retry, ok := check.client.Transport.(apiRetryTransport)
+		if !ok {
+			t.Fatalf("transport = %T, want apiRetryTransport", check.client.Transport)
+		}
+		base, ok := retry.base.(*http.Transport)
+		if !ok || base.ResponseHeaderTimeout != check.headers {
+			t.Fatalf("expected response header timeout of %s, got %+v", check.headers, base)
+		}
 	}
 }
 

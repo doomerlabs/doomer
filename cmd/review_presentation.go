@@ -61,8 +61,13 @@ func workspaceReviewText(review adversarylabs.WorkspaceReview, link string, term
 			out.WriteString("  Look Closer is queued.\n")
 		case review.Early.Status == "ready":
 			count := len(review.Early.Leads)
+			if review.Early.Partial {
+				out.WriteString("  Quick assessment covered only part of the requested scope.\n")
+			}
 			if count == 0 {
-				fmt.Fprintf(&out, "  %s\n", bold("✓ No areas found that need a closer look."))
+				if !review.Early.Partial {
+					fmt.Fprintf(&out, "  %s\n", bold("✓ No areas found that need a closer look."))
+				}
 			} else {
 				headline := fmt.Sprintf("→ %d areas need a closer look", count)
 				if count == 1 {

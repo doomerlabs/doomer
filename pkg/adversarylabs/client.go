@@ -242,12 +242,18 @@ func validateBaseURL(value string) (*url.URL, error) {
 // Callers that replace it are responsible for preserving its timeout,
 // redirect, and retry policies.
 func NewHTTPClient() *http.Client {
-	return newHTTPClientWithTimeout(2 * time.Minute)
+	return newHTTPClientWithTimeout(2*time.Minute, 30*time.Second)
 }
 
-func newHTTPClientWithTimeout(timeout time.Duration) *http.Client {
+// NewStreamingHTTPClient leaves response and request deadlines to the caller's
+// context while retaining the normal connection and transport safeguards.
+func NewStreamingHTTPClient() *http.Client {
+	return newHTTPClientWithTimeout(0, 0)
+}
+
+func newHTTPClientWithTimeout(timeout, responseHeaderTimeout time.Duration) *http.Client {
 	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
-	transport := &http.Transport{Proxy: http.ProxyFromEnvironment, DialContext: dialer.DialContext, TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: 30 * time.Second, ExpectContinueTimeout: time.Second, IdleConnTimeout: 90 * time.Second, MaxIdleConns: 32, MaxIdleConnsPerHost: 8}
+	transport := &http.Transport{Proxy: http.ProxyFromEnvironment, DialContext: dialer.DialContext, TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: responseHeaderTimeout, ExpectContinueTimeout: time.Second, IdleConnTimeout: 90 * time.Second, MaxIdleConns: 32, MaxIdleConnsPerHost: 8}
 	return &http.Client{Transport: apiRetryTransport{base: transport}, Timeout: timeout, CheckRedirect: func(req *http.Request, via []*http.Request) error {
 		if len(via) >= 10 {
 			return fmt.Errorf("too many redirects")
@@ -404,12 +410,17 @@ func waitForAPIRetry(ctx context.Context, delay time.Duration) error {
 }
 
 func decodeLimited(body io.Reader, out any) error {
-	data, err := io.ReadAll(io.LimitReader(body, (1<<20)+1))
+	return decodeJSONAtMost(body, out, 1)
+}
+
+func decodeJSONAtMost(body io.Reader, out any, limitMiB int64) error {
+	limit := limitMiB << 20
+	data, err := io.ReadAll(io.LimitReader(body, limit+1))
 	if err != nil {
 		return err
 	}
-	if len(data) > 1<<20 {
-		return fmt.Errorf("API response exceeds 1 MiB limit")
+	if int64(len(data)) > limit {
+		return fmt.Errorf("API response exceeds %d MiB limit", limitMiB)
 	}
 	return json.Unmarshal(data, out)
 }

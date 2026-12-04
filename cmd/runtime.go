@@ -91,7 +91,8 @@ func DispatchCLI(ctx context.Context, args []string, in io.Reader, out, stderr i
 					return false, nil
 				}
 			}
-			if command.Name() == "watch" || command.Name() == "setup" || (command.Parent() != nil && command.Parent().Name() == "watch") {
+			if command.Name() == "watch" || command.Name() == "setup" ||
+				(command.Parent() != nil && (command.Parent().Name() == "watch" || command.Parent().Name() == "scan")) {
 				if paths := command.Flags().Args(); len(paths) > 0 {
 					path = paths[0]
 				}
