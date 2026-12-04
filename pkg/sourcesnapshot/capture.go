@@ -31,6 +31,7 @@ type CaptureOptions struct {
 	// InitialExcluded records ineligible paths in the live edit baseline.
 	InitialExcluded map[string]string
 	ShowSkipped     bool
+	scan            *ScanOptions
 }
 
 type SourceMetadata struct {
@@ -56,6 +57,7 @@ type Capture struct {
 	BaseTreeHash   string
 	TargetTreeHash string
 	Source         SourceMetadata
+	scan           *ScanSnapshot
 }
 
 type gitReader struct {
@@ -180,6 +182,12 @@ func CaptureWorktree(ctx context.Context, opts CaptureOptions) (Capture, error) 
 	if err != nil {
 		return result, err
 	}
+	if opts.scan != nil && opts.scan.Head != "" && opts.scan.Head != "WORKTREE" {
+		return g.captureScanRevision(*opts.scan, head)
+	}
+	if opts.scan != nil && opts.Base == "" {
+		opts.Base = head
+	}
 	base, err := g.baseline(strings.TrimSpace(opts.Base), head)
 	if err != nil {
 		return result, err
@@ -271,6 +279,12 @@ func CaptureWorktree(ctx context.Context, opts CaptureOptions) (Capture, error) 
 		}
 	}
 	m.Target = []Entry{}
+	autoScan := opts.scan != nil && (opts.scan.Scope == "auto" || opts.scan.Scope == "") && opts.scan.Base == ""
+	markExcludedChange := func(name string) {
+		if autoScan && !dirty {
+			dirty = !matchesExcludedScanFile(root, name, headTree[name])
+		}
+	}
 	total := 0
 	for _, data := range m.Blobs {
 		total += len(data)
@@ -284,11 +298,13 @@ func CaptureWorktree(ctx context.Context, opts CaptureOptions) (Capture, error) 
 			continue
 		}
 		if excluded[name] != "" {
+			markExcludedChange(name)
 			continue
 		}
 		data, mode, err := readWorktreeFile(root, name, maxFile)
 		if opts.Workspace && errors.Is(err, errSourceTooLarge) {
 			excluded[name] = SkipSize
+			markExcludedChange(name)
 			continue
 		}
 		if errors.Is(err, errSourceSymlink) {
@@ -310,6 +326,7 @@ func CaptureWorktree(ctx context.Context, opts CaptureOptions) (Capture, error) 
 		}
 		if opts.Workspace && binarySource(data) {
 			excluded[name] = SkipBinary
+			markExcludedChange(name)
 			continue
 		}
 		hash := Digest(data)
@@ -362,6 +379,13 @@ func CaptureWorktree(ctx context.Context, opts CaptureOptions) (Capture, error) 
 		if !bytes.Equal(policy, currentPolicy) {
 			return result, fmt.Errorf("%s changed while capturing; try again after edits finish", ignoreFileName)
 		}
+	}
+	if opts.scan != nil {
+		target := "WORKTREE"
+		if !dirty && opts.scan.Head == "" && head != "" {
+			target = head
+		}
+		return g.scanSnapshot(m, *opts.scan, target, dirty, result.Skipped), nil
 	}
 	if err := m.validate(opts.Workspace); err != nil {
 		return result, fmt.Errorf("cannot review snapshot: %w (choose --base to review committed changes)", err)
@@ -425,13 +449,18 @@ func sameGitTree(a, b map[string]gitTreeEntry) bool {
 // clean filters or fsmonitor hooks through git status/diff. They are metadata
 // only; the portable content fingerprint always uses SHA-256.
 func gitBlobHash(data []byte, objectIDLength int) string {
+	h := gitBlobHasher(int64(len(data)), objectIDLength)
+	h.Write(data)
+	return fmt.Sprintf("%x", h.Sum(nil))
+}
+
+func gitBlobHasher(size int64, objectIDLength int) hash.Hash {
 	var h hash.Hash = sha1.New()
 	if objectIDLength == 64 {
 		h = sha256.New()
 	}
-	fmt.Fprintf(h, "blob %d\x00", len(data))
-	h.Write(data)
-	return fmt.Sprintf("%x", h.Sum(nil))
+	fmt.Fprintf(h, "blob %d\x00", size)
+	return h
 }
 
 func (g gitReader) worktreeFiles() (worktreeInventory, error) {

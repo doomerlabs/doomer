@@ -88,8 +88,8 @@ func writeHelpCommands(out io.Writer, parent *cobra.Command) {
 func configureCommandHelp(root *cobra.Command) {
 	root.Long = `Review code, run automatic agent reviews, and publish private adversaries.
 
-Run doomer review for your changes, or doomer adversary --help to create and
-publish adversaries. Install and configure agent hooks with the Node manager:
+Run doomer review for your changes, doomer scan --help to scan a checkout,
+or doomer adversary --help to create and publish adversaries. Install and configure agent hooks with the Node manager:
 npx @doomerlabs/doomer install.
 
 Use doomer upgrade to update the CLI through its installation manager.

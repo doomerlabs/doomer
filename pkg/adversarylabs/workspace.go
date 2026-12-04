@@ -22,12 +22,14 @@ type WorkspaceLead struct {
 	Check   string `json:"check"`
 }
 type WorkspaceAssessment struct {
+	Partial     bool            `json:"partial,omitempty"`
 	Status      string          `json:"status"`
 	FailureCode string          `json:"failure_code,omitempty"`
 	Stage       string          `json:"stage,omitempty"`
 	Leads       []WorkspaceLead `json:"leads"`
 }
 type WorkspaceReview struct {
+	Scan                *WorkspaceScan       `json:"scan,omitempty"`
 	Notices             []ClientNotice       `json:"notices,omitempty"`
 	LookCloserThreshold *int                 `json:"look_closer_threshold,omitempty"`
 	URL                 string               `json:"url,omitempty"`
@@ -57,6 +59,7 @@ type WorkspaceHypothesis struct {
 	Check      string `json:"check"`
 }
 type WorkspaceSubmission struct {
+	Scan               *WorkspaceScan `json:"scan,omitempty"`
 	AgentHandoff       map[string]any `json:"agent_handoff,omitempty"`
 	FullSnapshotID     string         `json:"full_snapshot_id,omitempty"`
 	FullBaseSnapshotID string         `json:"full_base_snapshot_id,omitempty"`
@@ -120,6 +123,10 @@ func workspaceID(id string) bool {
 	return true
 }
 func (c Client) workspaceRequest(ctx context.Context, token, method, path string, body []byte, out any) error {
+	return c.workspaceRequestWithLimit(ctx, token, method, path, body, out, 1)
+}
+
+func (c Client) workspaceRequestWithLimit(ctx context.Context, token, method, path string, body []byte, out any, limitMiB int64) error {
 	if _, err := validateBaseURL(c.BaseURL); err != nil {
 		return err
 	}
@@ -143,7 +150,7 @@ func (c Client) workspaceRequest(ctx context.Context, token, method, path string
 	if out == nil || resp.StatusCode == 204 {
 		return nil
 	}
-	return decodeLimited(resp.Body, out)
+	return decodeJSONAtMost(resp.Body, out, limitMiB)
 }
 func (c Client) StartWorkspace(ctx context.Context, token string, input WorkspaceSubmission) (WorkspaceReview, error) {
 	const endpoint = "/v1/reviews/workspace?view=status"
