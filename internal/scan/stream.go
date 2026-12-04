@@ -65,7 +65,7 @@ func (m *Model) streamCompletion(ctx context.Context, messages []message, tokenL
 	request.Header.Set("Accept", "text/event-stream")
 	response, err := m.http.Do(request)
 	if err != nil {
-		return "", streamError(fmt.Errorf("Quick model stream request failed"))
+		return "", streamError(modelRequestError("Quick model stream request failed", err))
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
@@ -147,6 +147,9 @@ func (m *Model) streamCompletion(ctx context.Context, messages []message, tokenL
 			}
 			return answer.String(), nil
 		}
+	}
+	if err := lines.Err(); err != nil {
+		return "", streamError(modelRequestError("Quick model stream read failed", err))
 	}
 	return "", streamError(fmt.Errorf("Quick model stream ended before the explanation completed"))
 }

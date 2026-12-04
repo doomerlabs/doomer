@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"testing"
@@ -114,6 +115,66 @@ func TestPQCStreamingUsesAnIdleTimeout(t *testing.T) {
 	}
 }
 
+func TestPQCStreamingTimesOutWaitingForHeaders(t *testing.T) {
+	const idle = 90 * time.Second
+	synctest.Test(t, func(t *testing.T) {
+		client := &http.Client{Transport: pqcTestTransport(func(request *http.Request) (*http.Response, error) {
+			<-request.Context().Done()
+			return nil, request.Context().Err()
+		})}
+		model := Model{endpoint: "http://localhost/chat/completions", http: client}
+		start := time.Now()
+		_, err := model.streamCompletion(t.Context(), nil, pqcExplanationTokens, idle, nil)
+		if err == nil || !strings.Contains(err.Error(), "sent no output") || time.Since(start) != idle {
+			t.Fatalf("expected the configured idle limit before receiving headers, got %v after %s", err, time.Since(start))
+		}
+	})
+}
+
+func TestPQCStreamingDistinguishesConnectionFailures(t *testing.T) {
+	t.Run("DNS", func(t *testing.T) {
+		model := Model{endpoint: "https://example.com/private-provider-path", http: &http.Client{
+			Transport: pqcTestTransport(func(request *http.Request) (*http.Response, error) {
+				return nil, &net.DNSError{Err: "private-resolver", Name: request.URL.Host}
+			}),
+		}}
+		_, err := model.streamCompletion(t.Context(), nil, pqcExplanationTokens, time.Second, nil)
+		if err == nil || err.Error() != "Quick model stream request failed: DNS lookup failed" {
+			t.Fatalf("expected redacted DNS diagnostic, got %v", err)
+		}
+	})
+	t.Run("interrupted body", func(t *testing.T) {
+		reader, writer := io.Pipe()
+		go func() {
+			fmt.Fprint(writer, "data: "+`{"choices":[{"delta":{"content":"partial"}}]}`+"\n\n")
+			writer.CloseWithError(io.ErrUnexpectedEOF)
+		}()
+		model := Model{endpoint: "http://localhost/chat/completions", http: &http.Client{
+			Transport: pqcTestTransport(func(*http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: reader}, nil
+			}),
+		}}
+		_, err := model.streamCompletion(t.Context(), nil, pqcExplanationTokens, time.Second, nil)
+		if err == nil || !strings.Contains(err.Error(), "stream read failed: connection closed unexpectedly") {
+			t.Fatalf("expected interrupted-stream diagnostic, got %v", err)
+		}
+	})
+}
+
+func TestScanSourceFilesDistinguishesMissingFromEmpty(t *testing.T) {
+	manifest := sourcesnapshot.Manifest{
+		Target: []sourcesnapshot.Entry{{Path: "empty.go", Hash: "empty"}},
+		Blobs:  map[string][]byte{"empty": nil},
+	}
+	if _, err := sourceFiles(manifest); err != nil {
+		t.Fatalf("present empty blob was rejected: %v", err)
+	}
+	delete(manifest.Blobs, "empty")
+	if _, err := sourceFiles(manifest); err == nil || !strings.Contains(err.Error(), "source unavailable") {
+		t.Fatalf("missing blob was not reported: %v", err)
+	}
+}
+
 func TestPQCRelatedSourceUsesCapturedSideAndDistantCallSites(t *testing.T) {
 	base := `import "crypto/ed25519"` + strings.Repeat("\n", 24) + "ed25519.Verify(baseKey, data, signature)"
 	head := strings.ReplaceAll(base, "baseKey", "headKey")
@@ -162,7 +223,7 @@ func TestPQCExplanationCacheChecksFileContentAndReanchorsLeadIDs(t *testing.T) {
 	})}}
 	snapshot := sourcesnapshot.ScanSnapshot{Scope: "tree", Manifest: sourcesnapshot.Manifest{Target: []sourcesnapshot.Entry{
 		{Path: "removed.go", Hash: "a"}, {Path: "changed.go", Hash: "b"}, {Path: "stable.go", Hash: "c"},
-	}}}
+	}, Blobs: map[string][]byte{"a": {}, "b": {}, "c": {}, "new": {}}}}
 	leads := []PQCLead{{ID: 1, Path: "removed.go", Line: 1, Side: "head"}, {ID: 2, Path: "changed.go", Line: 1, Side: "head"}, {ID: 3, Path: "stable.go", Line: 1, Side: "head"}}
 	cache := map[string]adversarylabs.ScanExplanation{}
 	if _, err := model.ExplainPQC(t.Context(), snapshot, leads, cache, nil); err != nil || len(cache) != 3 {

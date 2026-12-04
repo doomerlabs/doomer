@@ -79,7 +79,7 @@ func newScanCommand(app *application.App, api, profile *string) *cobra.Command {
 				return fmt.Errorf("--provider and --model require full Quick assessment")
 			}
 			if !screenOnly && pqcScan(categories) && modelFlags && !explain {
-				return fmt.Errorf("add --explain to use --provider or --model with a PQC scan")
+				return fmt.Errorf("--provider and --model configure --explain for PQC scans; omit them to export a prompt without calling a model")
 			}
 			return runScanQuick(cmd, app, *api, *profile, scanWithPath(shared, args), categories, screenOnly, listCategories, explain, force, provider, model)
 		}}

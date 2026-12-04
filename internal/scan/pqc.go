@@ -197,7 +197,11 @@ func (m *Model) ExplainPQC(ctx context.Context, snapshot sourcesnapshot.ScanSnap
 	if len(leads) > maxAssessmentAreas {
 		return nil, fmt.Errorf("PQC explanation exceeds %d leads; narrow the scan with --include", maxAssessmentAreas)
 	}
-	tools := scanTools{sources: sourceFiles(snapshot.Manifest)}
+	files, err := sourceFiles(snapshot.Manifest)
+	if err != nil {
+		return nil, err
+	}
+	tools := scanTools{sources: files}
 	type file struct{ side, path string }
 	operations := map[file][]int{}
 	explanations := []PQCExplanation{}

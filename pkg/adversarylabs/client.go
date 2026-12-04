@@ -245,8 +245,8 @@ func NewHTTPClient() *http.Client {
 	return newHTTPClientWithTimeout(2*time.Minute, 30*time.Second)
 }
 
-// NewStreamingHTTPClient leaves response and request deadlines to the caller's
-// context while retaining the normal connection and transport safeguards.
+// NewStreamingHTTPClient relies on the caller to bound the wait for headers
+// and stream activity. Connections and TLS handshakes retain their deadlines.
 func NewStreamingHTTPClient() *http.Client {
 	return newHTTPClientWithTimeout(0, 0)
 }

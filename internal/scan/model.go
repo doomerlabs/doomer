@@ -3,16 +3,19 @@ package scan
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptrace"
 	"os"
 	"slices"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -100,10 +103,12 @@ func (m *Model) Assess(ctx context.Context, snapshot sourcesnapshot.ScanSnapshot
 	if !screening.Complete || len(screening.Candidates) > maxAssessmentAreas {
 		return hypotheses, fmt.Errorf("Quick assessment exceeds %d areas; select categories or use --include", maxAssessmentAreas)
 	}
-	files := sourceFiles(snapshot.Manifest)
+	files, err := sourceFiles(snapshot.Manifest)
+	if err != nil {
+		return hypotheses, err
+	}
 	var hunks []hunk
 	if snapshot.Scope == "diff" {
-		var err error
 		hunks, err = parseHunks(patch)
 		if err != nil {
 			return hypotheses, err
@@ -227,7 +232,7 @@ func (m *Model) complete(ctx context.Context, messages []message, tools []any, t
 		if ctx.Err() != nil {
 			return message{}, ctx.Err()
 		}
-		return message{}, fmt.Errorf("Quick model request failed")
+		return message{}, modelRequestError("Quick model request failed", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -259,6 +264,28 @@ func (m *Model) complete(ctx context.Context, messages []message, tools []any, t
 		return message{}, fmt.Errorf("Quick model returned an unexpected message for finish_reason=%s", choice.Finish)
 	}
 	return reply, nil
+}
+
+// Report the transport failure class without echoing provider or proxy URLs,
+// headers, or arbitrary error text.
+func modelRequestError(stage string, err error) error {
+	var dns *net.DNSError
+	var cert *tls.CertificateVerificationError
+	var network net.Error
+	switch {
+	case errors.As(err, &dns):
+		return fmt.Errorf("%s: DNS lookup failed", stage)
+	case errors.As(err, &cert):
+		return fmt.Errorf("%s: TLS certificate verification failed", stage)
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return fmt.Errorf("%s: connection refused", stage)
+	case errors.As(err, &network) && network.Timeout():
+		return fmt.Errorf("%s: network timed out", stage)
+	case errors.Is(err, io.ErrUnexpectedEOF), errors.Is(err, syscall.ECONNRESET):
+		return fmt.Errorf("%s: connection closed unexpectedly", stage)
+	default:
+		return errors.New(stage)
+	}
 }
 
 func checkCompletionFinish(finish string, tokenLimit int) error {

@@ -16,17 +16,20 @@ type scanTools struct {
 	calls, bytes int
 }
 
-func sourceFiles(m sourcesnapshot.Manifest) map[string]map[string][]byte {
+func sourceFiles(m sourcesnapshot.Manifest) (map[string]map[string][]byte, error) {
 	files := map[string]map[string][]byte{"head": {}, "base": {}}
 	for side, entries := range map[string][]sourcesnapshot.Entry{"head": m.Target, "base": m.Base} {
 		for _, entry := range entries {
-			data := m.Blobs[entry.Hash]
+			data, found := m.Blobs[entry.Hash]
+			if !found {
+				return nil, fmt.Errorf("Quick scan source unavailable for %s path %q", side, entry.Path)
+			}
 			if len(data) > 0 {
 				files[side][entry.Path] = data
 			}
 		}
 	}
-	return files
+	return files, nil
 }
 
 var toolDefinitions = []any{
