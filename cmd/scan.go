@@ -22,6 +22,7 @@ import (
 type scanOptions struct {
 	sourcesnapshot.ScanOptions
 	format  string
+	cbom    *pqcCBOMSource
 	verbose bool
 }
 
@@ -52,18 +53,21 @@ func newScanCommand(app *application.App, api, profile *string) *cobra.Command {
 	flags.StringVar(&shared.Base, "base", "", "local baseline ref or commit for diff scope")
 	flags.StringVar(&shared.Head, "head", "", "local target ref or commit, or WORKTREE")
 	flags.StringArrayVar(&shared.Includes, "include", nil, "repository-relative path glob, repeatable (supports **)")
-	flags.StringVar(&shared.format, "format", "text", "output format: text, json, or prompt for PQC Quick")
+	flags.StringVar(&shared.format, "format", "text", "output format: text, json, prompt for PQC Quick, or cyclonedx for whole-tree PQC Quick")
 	flags.BoolVar(&shared.verbose, "verbose", false, "show skipped paths in text output")
 
 	var categories []string
 	var screenOnly, listCategories, explain, force bool
 	var provider, model string
 	quickCmd := &cobra.Command{Use: "quick [PATH]", Short: "Screen and assess source with built-in Quick rules",
-		Long:    "Default to all built-in Quick categories from the selected Doomer service. --screen-only sends the selected diff or uploads a workspace snapshot for a tree, and returns unassessed candidates. Select only --category pqc to assess matches with SubQ on the selected Doomer service. Use --format prompt to export a review prompt, or --explain to send bounded source excerpts to your configured model for a risk explanation. For other category selections, full Quick sends bounded source excerpts to your configured model and submits source and hypotheses to Doomer. Set --model or DOOMER_SCAN_MODEL and OPENAI_API_KEY. The openai-compatible provider uses DOOMER_SCAN_BASE_URL and DOOMER_SCAN_API_KEY. DOOMER_SCAN_PROVIDER sets the default provider.",
+		Long:    "Default to all built-in Quick categories from the selected Doomer service. --screen-only sends the selected diff or uploads a workspace snapshot for a tree, and returns unassessed candidates. Select only --category pqc to assess matches with SubQ on the selected Doomer service. Use --format cyclonedx to export a whole-tree PQC CBOM, --format prompt to export a review prompt, or --explain to send bounded source excerpts to your configured model for a risk explanation. For other category selections, full Quick sends bounded source excerpts to your configured model and submits source and hypotheses to Doomer. Set --model or DOOMER_SCAN_MODEL and OPENAI_API_KEY. The openai-compatible provider uses DOOMER_SCAN_BASE_URL and DOOMER_SCAN_API_KEY. DOOMER_SCAN_PROVIDER sets the default provider.",
 		Example: "  doomer scan quick --category pqc --scope tree\n  doomer scan quick ../project --base origin/main --head HEAD --model MODEL",
 		Args:    cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if shared.format != "prompt" {
+			if shared.format == "cyclonedx" && (listCategories || !pqcScan(categories) || shared.Scope == "diff" || shared.Base != "") {
+				return fmt.Errorf("--format cyclonedx requires a whole-tree scan with only --category pqc; add --scope tree")
+			}
+			if shared.format != "prompt" && shared.format != "cyclonedx" {
 				if _, err := validateFormat(shared.format, false); err != nil {
 					return err
 				}
@@ -221,6 +225,12 @@ func runScanQuick(cmd *cobra.Command, app *application.App, api, profile string,
 	s, report, err := prepareScan(cmd.Context(), opts, "quick")
 	if err != nil {
 		return err
+	}
+	if opts.format == "cyclonedx" {
+		if s.Scope != "tree" {
+			return fmt.Errorf("--format cyclonedx requires tree scope; add --scope tree")
+		}
+		opts.cbom = newPQCCBOMSource(s, len(opts.Includes) != 0)
 	}
 	if force && s.Scope != "tree" {
 		return finishScan(cmd, opts, report, fmt.Errorf("--force requires tree scope; add --scope tree"))
@@ -618,6 +628,12 @@ func finishScan(cmd *cobra.Command, opts scanOptions, report scanReport, scanErr
 		return scanErr
 	}
 	out := cmd.OutOrStdout()
+	if opts.format == "cyclonedx" {
+		if err := writePQCCBOM(out, report, *opts.cbom); err != nil {
+			return err
+		}
+		return scanErr
+	}
 	if opts.format == "json" {
 		if err := writeJSON(out, "scan", report); err != nil {
 			return err

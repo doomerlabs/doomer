@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -391,6 +392,42 @@ func TestScanQuickPQCAssessmentUsesSaaSWithoutProvider(t *testing.T) {
 		strings.Contains(out, "Suggest migration") || strings.Contains(out, "rsa.SignPSS()") {
 		t.Fatalf("unexpected exported prompt: %v %s", err, out)
 	}
+	cbomArgs := append(slices.Clone(args), "--scope", "tree", "--head", "WORKTREE", "--format", "cyclonedx")
+	var cbomOut, cbomErr bytes.Buffer
+	runCBOM := func() error {
+		cbomOut.Reset()
+		cbomErr.Reset()
+		root := NewRootCommand()
+		root.SetOut(&cbomOut)
+		root.SetErr(&cbomErr)
+		root.SetArgs(cbomArgs)
+		return root.Execute()
+	}
+	if err := runCBOM(); err != nil {
+		t.Fatalf("CBOM scan: %v", err)
+	}
+	var bom pqcCBOM
+	if err := json.Unmarshal(cbomOut.Bytes(), &bom); err != nil {
+		t.Fatalf("stdout must contain only the BOM: %v", err)
+	}
+	if !slices.Contains(bom.Metadata.Properties, cbomProp("source:commit", reviewGit(t, dir, "rev-parse", "HEAD"))) ||
+		!slices.Contains(bom.Metadata.Properties, cbomProp("source:kind", "worktree")) ||
+		!slices.Contains(bom.Metadata.Properties, cbomProp("scan:screening-complete", "true")) ||
+		len(bom.Components) != 1 || bom.Components[0].Name != "RSA" ||
+		bom.Components[0].Evidence == nil || !slices.Equal(bom.Components[0].Evidence.Occurrences, []cbomOccurrence{{"signer.go", 2}}) ||
+		!strings.Contains(cbomErr.String(), "waiting for Doomer") || strings.Contains(cbomOut.String(), "rsa.SignPSS") {
+		t.Fatalf("unexpected CBOM: %s", cbomOut.String())
+	}
+	omitAssessment.Store(true)
+	if err := runCBOM(); err == nil || !strings.Contains(err.Error(), "complete SubQ PQC assessment") {
+		t.Fatalf("expected incomplete assessment error, got %v", err)
+	}
+	if err := json.Unmarshal(cbomOut.Bytes(), &bom); err != nil ||
+		!slices.Contains(bom.Metadata.Properties, cbomProp("scan:status", "incomplete")) ||
+		len(bom.Components) != 1 || !slices.Contains(bom.Components[0].Properties, cbomProp("crypto:assessment", "unassessed")) {
+		t.Fatalf("expected partial CBOM with the original lead: %v %s", err, cbomOut.String())
+	}
+	omitAssessment.Store(false)
 	var truncateAnswer atomic.Bool
 	var modelCalls atomic.Int32
 	modelServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

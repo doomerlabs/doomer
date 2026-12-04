@@ -4,6 +4,7 @@
 doomer scan quick --list-categories
 doomer scan quick ../project --category pqc --screen-only
 doomer scan quick ../project --category pqc --scope tree --format prompt > pqc-review.md
+doomer scan quick ../project --category pqc --scope tree --format cyclonedx > cbom.json
 doomer scan quick ../project --category pqc --scope tree --explain --model MODEL
 doomer scan quick --category pqc --base origin/main --head HEAD
 doomer scan deep --list-adversaries
@@ -56,6 +57,28 @@ also saves the generated explanation text and reuses it for unchanged
 evidence with the same prompt, provider, and model. Provider credentials stay
 in the CLI. Use `--scope tree --force` to refresh screening, SubQ decisions,
 and any requested explanations while reusing uploaded file contents.
+
+## Export a CycloneDX CBOM
+
+Use `--format cyclonedx` with only `--category pqc` and whole-tree scope.
+The command writes a CycloneDX 1.6 JSON inventory to stdout and sends progress
+to stderr. It works with SubQ alone. Pass `--screen-only` for unassessed matches
+or `--explain` to enrich usage labels with your configured model.
+
+Metadata records the Doomer version, source commit when available, snapshot
+fingerprint, scan status and scope, and the exclusion policies and available
+counts. For a working copy, the commit identifies its HEAD and the fingerprint
+identifies the selected working tree. Each recognized algorithm retains its
+assessment and repository-relative source locations where available. Unidentified
+leads retain their assessment and available locations in metadata. The export
+omits source excerpts, raw matches, explanation text, credentials, key material,
+and excluded filenames.
+
+The CBOM marks the inventory incomplete because PQC Quick screens for a
+limited set of public-key patterns. Check the screening status and file counts
+to distinguish a finished scan from a truncated one. If a scan fails after
+capturing the tree, it emits a CBOM with available results and exits nonzero.
+Repository-relative source locations can still reveal project structure.
 
 After a whole-tree PQC `--explain` run, use the same checkout, Doomer service,
 and profile to read one group at a time:
