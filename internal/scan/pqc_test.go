@@ -237,4 +237,9 @@ func TestPQCExplanationCacheChecksFileContentAndReanchorsLeadIDs(t *testing.T) {
 	if err != nil || len(explanations) != 2 || len(cache) != 2 || len(batches) != 2 || len(batches[1]) != 1 || batches[1][0] != 1 || explanations[1].Lead.ID != 2 {
 		t.Fatalf("wanted one refreshed explanation and a reanchored cache hit: %+v, batches %v, %v", explanations, batches, err)
 	}
+	snapshot.Manifest.Blobs = nil
+	explanations, err = model.ExplainPQC(t.Context(), snapshot, leads, cache, nil)
+	if err != nil || len(explanations) != 2 || len(batches) != 2 {
+		t.Fatalf("all-cache-hit explanation should not read source or call the model: %+v, batches %v, %v", explanations, batches, err)
+	}
 }

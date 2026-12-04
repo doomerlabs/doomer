@@ -197,13 +197,6 @@ func (m *Model) ExplainPQC(ctx context.Context, snapshot sourcesnapshot.ScanSnap
 	if len(leads) > maxAssessmentAreas {
 		return nil, fmt.Errorf("PQC explanation exceeds %d leads; narrow the scan with --include", maxAssessmentAreas)
 	}
-	files, err := sourceFiles(snapshot.Manifest)
-	if err != nil {
-		return nil, err
-	}
-	tools := scanTools{sources: files}
-	type file struct{ side, path string }
-	operations := map[file][]int{}
 	explanations := []PQCExplanation{}
 	appendExplanation := func(lead PQCLead, value adversarylabs.ScanExplanation) {
 		explanations = append(explanations, PQCExplanation{Lead: lead, Evidence: strings.TrimSpace(value.Evidence), Risk: strings.TrimSpace(value.Risk), Limits: strings.TrimSpace(value.Limits), Group: value.Group})
@@ -236,6 +229,16 @@ func (m *Model) ExplainPQC(ctx context.Context, snapshot sourcesnapshot.ScanSnap
 		maps.Copy(cache, retained)
 		leads = missing
 	}
+	if len(leads) == 0 {
+		return finish(nil)
+	}
+	files, err := sourceFiles(snapshot.Manifest)
+	if err != nil {
+		return finish(err)
+	}
+	tools := scanTools{sources: files}
+	type file struct{ side, path string }
+	operations := map[file][]int{}
 	for start := 0; start < len(leads); start += 6 {
 		batch := leads[start:min(start+6, len(leads))]
 		type item struct {
