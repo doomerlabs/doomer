@@ -22,6 +22,7 @@ type ScanSnapshot struct {
 	Manifest                      Manifest
 	Scope, Root, Head, Repository string
 	Skipped                       map[string]string
+	ExcludedByIncludes            int
 }
 
 func CaptureScan(ctx context.Context, opts ScanOptions) (ScanSnapshot, error) {
@@ -160,7 +161,7 @@ func (g gitReader) scanSnapshot(m Manifest, opts ScanOptions, head string, dirty
 			repository = identity
 		}
 	}
-	return Capture{scan: &ScanSnapshot{Manifest: m, Scope: scope, Root: g.dir, Head: head, Repository: repository, Skipped: skipped}}
+	return Capture{scan: &ScanSnapshot{Manifest: m, Scope: scope, Root: g.dir, Head: head, Repository: repository, Skipped: skipped, ExcludedByIncludes: len(selection)}}
 }
 
 func scanIncludes(patterns []string, name string) bool {
