@@ -254,6 +254,7 @@ func runScanQuick(cmd *cobra.Command, app *application.App, api, profile string,
 		}
 	}
 	var source adversarylabs.WorkspaceScanSource
+	screenClient := client
 	if s.Scope == "tree" {
 		if !catalog.SnapshotScreening {
 			return finishScan(cmd, opts, report, fmt.Errorf("the selected Doomer service does not support snapshot screening"))
@@ -262,15 +263,22 @@ func runScanQuick(cmd *cobra.Command, app *application.App, api, profile string,
 		if err != nil {
 			return finishScan(cmd, opts, report, err)
 		}
+		// A cold tree scan reads the uploaded files and assesses matches before
+		// writing response headers. Give that work its own budget after upload.
+		cancel()
+		ctx, cancel = context.WithTimeout(cmd.Context(), 5*time.Minute)
+		defer cancel()
+		screenClient.HTTP = adversarylabs.NewStreamingHTTPClient()
+		fmt.Fprintf(cmd.ErrOrStderr(), "Quick scan · waiting for Doomer to screen %d files\n", len(s.Manifest.Target))
 	}
 	var screening adversarylabs.ScanScreening
 	if force {
-		screening, err = client.RescreenWorkspaceTree(ctx, auth.Token, source, categories, assessment)
+		screening, err = screenClient.RescreenWorkspaceTree(ctx, auth.Token, source, categories, assessment)
 	} else {
-		screening, err = client.ScreenWorkspaceScan(ctx, auth.Token, s.Scope, patch, source, categories, assessment)
+		screening, err = screenClient.ScreenWorkspaceScan(ctx, auth.Token, s.Scope, patch, source, categories, assessment)
 	}
 	if err != nil {
-		return finishScan(cmd, opts, report, err)
+		return finishScan(cmd, opts, report, fmt.Errorf("Doomer Quick screening: %w", err))
 	}
 	report.Screening = &screening
 	if !screening.Complete {
