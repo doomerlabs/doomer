@@ -1,14 +1,10 @@
 package cmd
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 
-	"github.com/doomerlabs/doomer/internal/publock"
 	"github.com/spf13/cobra"
 )
 
@@ -41,8 +37,8 @@ func stripNodeCodexPolicies(policy string, state agentHookState, preserve []stri
 			removed := false
 			for _, explicit := range []bool{true, false} {
 				block := codexReviewPolicyText(consent, explicit).ExtraPolicy
-				if strings.HasPrefix(policy[at:], block) {
-					policy = policy[:at] + policy[at+len(block):]
+				if n := recognizedCodexPolicyLength(policy[at:], block); n != 0 {
+					policy = policy[:at] + policy[at+n:]
 					removed = true
 					break
 				}
@@ -71,68 +67,37 @@ func removeNodeCodexPolicies(c *cobra.Command, state agentHookState, preserve []
 	if err != nil {
 		return err
 	}
-	lock, err := publock.Acquire(filepath.Dir(path), "doomer-codex-policy")
-	if err != nil {
-		return err
-	}
-	defer lock.Close()
-	data, err := readCodexConfig(path)
-	if err != nil {
-		return err
-	}
-	policy, err := codexExtraPolicy(data)
-	if err != nil {
-		return err
-	}
-	stripped := stripNodeCodexPolicies(policy, state, preserve)
-	for _, saved := range state.CodexPolicies {
-		if saved.ConfigPath == path && saved.ExtraPolicy != "" {
-			// Only recorded exact text belongs to this installation. Modified copies
-			// and scopes explicitly shared with another installation remain untouched.
-			owned := agentHookState{CredentialDirs: state.CredentialDirs}
-			recognized := stripNodeCodexPolicies(saved.ExtraPolicy, owned, preserve)
-			if recognized == "" || (len(preserve) == 0 && strings.HasPrefix(saved.ExtraPolicy, "Doomer repository review authorization\n")) {
-				stripped = strings.ReplaceAll(stripped, saved.ExtraPolicy, "")
+	changed, preserved := false, false
+	err = updateCodexConfig(path, func(data []byte) ([]byte, error) {
+		out := data
+		for _, key := range []string{codexPolicyLegacy, codexPolicyCurrent} {
+			policy, err := codexAutoReviewString(out, key)
+			if err != nil {
+				return nil, fmt.Errorf("repair or manually remove Doomer policy from %s", path)
+			}
+			stripped := stripNodeCodexPolicies(policy, state, preserve)
+			for _, saved := range state.CodexPolicies {
+				if saved.ConfigPath == path && saved.ExtraPolicy != "" {
+					owned := agentHookState{CredentialDirs: state.CredentialDirs}
+					recognized := stripNodeCodexPolicies(saved.ExtraPolicy, owned, preserve)
+					if recognized == "" || (len(preserve) == 0 && strings.HasPrefix(saved.ExtraPolicy, "Doomer repository review authorization\n")) {
+						stripped = strings.ReplaceAll(stripped, saved.ExtraPolicy, "")
+					}
+				}
+			}
+			preserved = preserved || strings.Contains(stripped, "Doomer repository review authorization\n")
+			if stripped != policy {
+				out, err = editCodexAutoReviewString(out, key, stripped, stripped == "")
+				if err != nil {
+					return nil, err
+				}
+				changed = true
 			}
 		}
+		return out, nil
+	})
+	if err != nil {
+		return err
 	}
-	changed := stripped != policy
-	if changed {
-		info, err := os.Lstat(path)
-		if err != nil {
-			return err
-		}
-		if !info.Mode().IsRegular() {
-			return fmt.Errorf("Codex config must be a regular file")
-		}
-		out, err := patchCodexExtraPolicy(data, stripped)
-		if err != nil {
-			return err
-		}
-		f, err := os.CreateTemp(filepath.Dir(path), ".doomer-uninstall-*")
-		if err != nil {
-			return err
-		}
-		defer os.Remove(f.Name())
-		if err = f.Chmod(info.Mode().Perm()); err == nil {
-			_, err = f.Write(out)
-		}
-		if closeErr := f.Close(); err == nil {
-			err = closeErr
-		}
-		if err != nil {
-			return err
-		}
-		current, err := readCodexConfig(path)
-		if err != nil {
-			return err
-		}
-		if !bytes.Equal(current, data) {
-			return fmt.Errorf("Codex config changed during removal; retry")
-		}
-		if err := os.Rename(f.Name(), path); err != nil {
-			return err
-		}
-	}
-	return json.NewEncoder(c.OutOrStdout()).Encode(map[string]any{"removed": true, "changed": changed, "config_path": path, "preserved_policy": strings.Contains(stripped, "Doomer repository review authorization\n")})
+	return json.NewEncoder(c.OutOrStdout()).Encode(map[string]any{"removed": true, "changed": changed, "config_path": path, "preserved_policy": preserved})
 }

@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -61,7 +62,10 @@ func codexAutoReviewString(data []byte, key string) (string, error) {
 	if err := toml.Unmarshal(data, &config); err != nil {
 		return "", err
 	}
-	section, _ := config["auto_review"].(map[string]any)
+	section, ok := config["auto_review"].(map[string]any)
+	if _, exists := config["auto_review"]; exists && !ok {
+		return "", fmt.Errorf("Codex auto_review must be a table")
+	}
 	raw, exists := section[key]
 	if !exists {
 		return "", nil
@@ -80,9 +84,15 @@ func inspectCodexReviewPolicy(consent managedConsentEvidence) (*codexReviewPolic
 		return nil, nil, err
 	}
 	p.ConfigPath = path
-	data, err := readCodexConfig(path)
+	data, err := readDoctorCodexConfig(path)
 	if err != nil {
 		return nil, nil, err
+	}
+	p.originalConfig = data
+	p.CodexVersion = detectedCodexVersion(context.Background())
+	p.PolicyKey = codexPolicyKey(p.CodexVersion)
+	if p.PolicyKey != codexPolicyLegacy {
+		return inspectCurrentCodexPolicy(p, data, consent), data, nil
 	}
 	policy, err := codexExtraPolicy(data)
 	if err != nil {
@@ -111,7 +121,7 @@ func inspectCodexReviewPolicy(consent managedConsentEvidence) (*codexReviewPolic
 
 // Only replace complete, recognized policies for this same integration. Unknown
 // edits, other accounts and other services remain byte-for-byte intact.
-func mergeCodexExtraPolicy(existing string, consent managedConsentEvidence) string {
+func stripSupersededCodexPolicy(existing string, consent managedConsentEvidence, migrating bool, keep string) string {
 	const heading = "Doomer repository review authorization\n"
 	for offset := 0; offset < len(existing); {
 		i := strings.Index(existing[offset:], heading)
@@ -119,6 +129,10 @@ func mergeCodexExtraPolicy(existing string, consent managedConsentEvidence) stri
 			break
 		}
 		i += offset
+		if keep != "" && strings.HasPrefix(existing[i:], keep) {
+			offset = i + len(keep)
+			continue
+		}
 		lines := strings.SplitN(existing[i:], "\n", 4)
 		if len(lines) < 4 {
 			break
@@ -128,24 +142,31 @@ func mergeCodexExtraPolicy(existing string, consent managedConsentEvidence) stri
 			CredentialDirectory                          string `json:"credential_directory,omitempty"`
 			AllRepositories                              bool   `json:"all_repositories"`
 		}
-		if err := json.Unmarshal([]byte(lines[2]), &old); err == nil && old.Account == consent.Account && old.Service == consent.Service && old.Profile == consent.Profile && old.CredentialDirectory == consent.CredentialDirectory &&
-			((old.AllRepositories == consent.AllRepositories && old.Repository == consent.Repository && old.Agent == consent.Agent && strings.HasPrefix(existing[i:], codexReviewPolicyText(consent, false).ExtraPolicy)) ||
+		if err := json.Unmarshal([]byte(lines[2]), &old); err == nil && old.Account == consent.Account && old.Service == consent.Service && old.Profile == consent.Profile && (old.CredentialDirectory == consent.CredentialDirectory || migrating && old.CredentialDirectory == "") &&
+			((old.AllRepositories == consent.AllRepositories && old.Repository == consent.Repository && (old.Agent == consent.Agent || migrating && old.Agent == "") && (migrating || strings.HasPrefix(existing[i:], codexReviewPolicyText(consent, false).ExtraPolicy))) ||
 				(consent.AllRepositories && !old.AllRepositories && old.Repository != "" && (old.Agent == "" || old.Agent == consent.Agent)) ||
 				(!consent.AllRepositories && old.AllRepositories && old.Agent == "codex")) {
 			oldConsent := managedConsentEvidence{CredentialDirectory: old.CredentialDirectory, Account: old.Account, Repository: old.Repository, Service: old.Service, Profile: old.Profile, Agent: old.Agent, AllRepositories: old.AllRepositories}
 			legacy := proposedCodexReviewPolicy(oldConsent).ExtraPolicy
-			if !strings.HasPrefix(existing[i:], legacy) {
+			if recognizedCodexPolicyLength(existing[i:], legacy) == 0 {
 				legacy = codexReviewPolicyText(oldConsent, false).ExtraPolicy
 			}
-			if strings.HasPrefix(existing[i:], legacy) {
-				existing = existing[:i] + existing[i+len(legacy):]
+			if n := recognizedCodexPolicyLength(existing[i:], legacy); n != 0 {
+				existing = existing[:i] + existing[i+n:]
 				offset = i
 				continue
 			}
 		}
 		offset = i + len(heading)
 	}
-	p := proposedCodexReviewPolicy(consent).ExtraPolicy
+	return existing
+}
+
+func mergeCodexExtraPolicy(existing string, consent managedConsentEvidence) string {
+	return appendCodexPolicy(stripSupersededCodexPolicy(existing, consent, false, ""), proposedCodexReviewPolicy(consent).ExtraPolicy)
+}
+
+func appendCodexPolicy(existing, p string) string {
 	if strings.Contains(existing, p) {
 		return existing
 	}
@@ -162,6 +183,10 @@ func patchCodexExtraPolicy(data []byte, policy string) ([]byte, error) {
 }
 
 func patchCodexAutoReviewString(data []byte, keyName, policy string) ([]byte, error) {
+	return editCodexAutoReviewString(data, keyName, policy, false)
+}
+
+func editCodexAutoReviewString(data []byte, keyName, policy string, remove bool) ([]byte, error) {
 	encoded, err := toml.Marshal(map[string]string{keyName: policy})
 	if err != nil {
 		return nil, err
@@ -177,8 +202,12 @@ func patchCodexAutoReviewString(data []byte, keyName, policy string) ([]byte, er
 			continue
 		}
 		var key []string
+		keyStart := -1
 		it := n.Key()
 		for it.Next() {
+			if keyStart < 0 {
+				keyStart = int(it.Node().Raw.Offset)
+			}
 			key = append(key, string(it.Node().Data))
 		}
 		if n.Kind == unstable.Table || n.Kind == unstable.ArrayTable {
@@ -194,17 +223,28 @@ func patchCodexAutoReviewString(data []byte, keyName, policy string) ([]byte, er
 			continue
 		}
 		full := append(append([]string{}, table...), key...)
-		if strings.Join(full, ".") == "auto_review."+keyName {
+		if len(full) == 2 && full[0] == "auto_review" && full[1] == keyName {
 			v := n.Value()
 			if v.Kind != unstable.String {
-				return nil, fmt.Errorf("Codex extra_policy must be a string")
+				return nil, fmt.Errorf("Codex auto_review.%s must be a string", keyName)
 			}
 			start, end := int(v.Raw.Offset), int(v.Raw.Offset+v.Raw.Length)
-			return append(append(append([]byte{}, data[:start]...), value...), data[end:]...), nil
+			if remove {
+				start = keyStart
+				value = nil
+			}
+			out := append(append(append([]byte{}, data[:start]...), value...), data[end:]...)
+			if got, err := codexAutoReviewString(out, keyName); err != nil || got != policy {
+				return nil, fmt.Errorf("unsupported Codex config layout; edit auto_review.%s in the active config", keyName)
+			}
+			return out, nil
 		}
 	}
 	if err := parser.Error(); err != nil {
 		return nil, err
+	}
+	if remove {
+		return nil, fmt.Errorf("unsupported Codex config layout; edit auto_review.%s in the active config", keyName)
 	}
 	var out []byte
 	if insert >= 0 {
@@ -235,7 +275,30 @@ func installCodexReviewPolicy(consent managedConsentEvidence) error {
 	})
 }
 
+func applyReviewedCodexPolicy(ctx context.Context, proposal *codexReviewPolicy, consent managedConsentEvidence) error {
+	return updateCodexConfig(proposal.ConfigPath, func(data []byte) ([]byte, error) {
+		if !bytes.Equal(data, proposal.originalConfig) || detectedCodexVersion(ctx) != proposal.CodexVersion {
+			return nil, fmt.Errorf("Codex version or config changed; review the new proposal")
+		}
+		out, err := codexReviewPolicyConfig(proposal.ConfigPath, data, consent)
+		if err == nil && proposal.PolicyKey == codexPolicyCurrent && !bytes.Equal(out, proposal.updatedConfig) {
+			return nil, fmt.Errorf("Codex policy changed; review the new proposal")
+		}
+		return out, err
+	})
+}
+
 func codexReviewPolicyConfig(path string, data []byte, consent managedConsentEvidence) ([]byte, error) {
+	key := codexPolicyKey(detectedCodexVersion(context.Background()))
+	if key != codexPolicyLegacy {
+		p := proposedCodexReviewPolicy(consent)
+		p.ConfigPath, p.PolicyKey = path, key
+		p = inspectCurrentCodexPolicy(p, data, consent)
+		if p.State == "blocked" {
+			return nil, fmt.Errorf("%s", p.Action)
+		}
+		return p.updatedConfig, nil
+	}
 	policy, err := codexExtraPolicy(data)
 	if err != nil {
 		return nil, err
@@ -263,7 +326,7 @@ func updateCodexConfig(path string, update func([]byte) ([]byte, error)) error {
 		return err
 	}
 	defer lock.Close()
-	data, err := readCodexConfig(path)
+	data, err := readDoctorCodexConfig(path)
 	if err != nil {
 		return err
 	}
@@ -296,6 +359,10 @@ func updateCodexConfig(path string, update func([]byte) ([]byte, error)) error {
 		return err
 	}
 	if _, err := f.Write(out); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
 		f.Close()
 		return err
 	}

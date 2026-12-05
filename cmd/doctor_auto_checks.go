@@ -200,7 +200,11 @@ func doctorAutoReviewerPermission(home, agent string, state npmSetupState, conse
 		if err != nil {
 			return "setup_agent_permissions_unknown"
 		}
-		policy, err := codexExtraPolicy(data)
+		key := codexPolicyKey(detectedCodexVersion(context.Background()))
+		if key == "" {
+			return "setup_agent_permissions_unknown"
+		}
+		policy, err := codexAutoReviewString(data, key)
 		if err != nil {
 			return "setup_agent_permissions_unknown"
 		}

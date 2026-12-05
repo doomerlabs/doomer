@@ -171,7 +171,7 @@ func outputManaged(c *cobra.Command, s managed.Store, t managed.Task, r managedR
 		if evidence != nil && t.Agent == "codex" {
 			proposal, status := inspectCodexPolicy(*evidence)
 			r.CodexPolicyStatus = status
-			if proposal != nil && status.Error == "" && status.State != "configured" {
+			if proposal != nil && status.Error == "" && status.State != "configured" && status.State != "blocked" {
 				declined, decisionErr := codexReviewPolicyDeclined(s, proposal)
 				status.Decision = "pending"
 				if declined {
@@ -189,6 +189,9 @@ func outputManaged(c *cobra.Command, s managed.Store, t managed.Task, r managedR
 					}
 					base := []string{binary, "--api-url", t.API, "--profile", t.Profile, "task", "codex-policy", t.Handle}
 					proposal.InstallCommand = append(append([]string{}, base...), "--allow")
+					if proposal.PolicyKey == codexPolicyCurrent {
+						proposal.InstallCommand = append(proposal.InstallCommand, "--policy-proposal", codexReviewPolicyProposalDigest(s, proposal))
+					}
 					proposal.DeclineCommand = append(append([]string{}, base...), "--decline")
 					proposal.Action = "The Codex review policy is missing or outdated. Show extra_policy and changes, then offer to install it unless this exact change is already authorized. Execute install_command only after acceptance; execute decline_command only for an explicit decline. An unanswered or previously delivered proposal is not a decline. This settings decision is separate from software updates and upload consent."
 					r.CodexReviewPolicy = proposal
@@ -758,11 +761,15 @@ func newManagedTaskCommand(app *application.App, api, profile *string) *cobra.Co
 		var decline bool
 		var allRepositories bool
 		var waitForApproval time.Duration
+		var policyProposal string
 		c := &cobra.Command{Use: operation + " HANDLE", Args: cobra.ExactArgs(1)}
 		c.Flags().BoolVar(&allow, "allow", false, "record an explicit user approval; never supply on the user's behalf")
 		if operation == "codex-policy" || operation == "hook-setup" || operation == "claude-permissions" {
 			c.Flags().BoolVar(&decline, "decline", false, "record an explicit decline of the displayed scoped setup proposal")
 			c.MarkFlagsMutuallyExclusive("allow", "decline")
+		}
+		if operation == "codex-policy" {
+			c.Flags().StringVar(&policyProposal, "policy-proposal", "", "digest of the reviewed Auto-review policy proposal")
 		}
 		if operation == "login" {
 			c.Flags().DurationVar(&waitForApproval, "wait", 0, "wait up to 45 seconds for the displayed browser approval")
@@ -995,10 +1002,16 @@ func newManagedTaskCommand(app *application.App, api, profile *string) *cobra.Co
 						}
 						return outputManaged(c, s, t, managedResult{State: "codex_policy_declined", Authenticated: true, UploadApproved: true, Action: "The scoped settings change was declined. Preserve Codex settings and existing upload consent; do not repeat this unchanged proposal. Host approval remains separate."})
 					}
-					if err := installCodexReviewPolicy(*evidence); err != nil {
+					if proposal.State == "blocked" {
+						return fmt.Errorf("%s", proposal.Action)
+					}
+					if proposal.PolicyKey == codexPolicyCurrent && policyProposal != codexReviewPolicyProposalDigest(s, proposal) {
+						return fmt.Errorf("inspect the current Codex Auto-review proposal and approve its exact digest")
+					}
+					if err := applyReviewedCodexPolicy(c.Context(), proposal, *evidence); err != nil {
 						return err
 					}
-					if err := os.Remove(codexReviewPolicyDecisionPath(s, proposal)); err != nil && !os.IsNotExist(err) {
+					if err := os.Remove(codexReviewPolicyExplicitDecisionPath(s, proposal)); err != nil && !os.IsNotExist(err) {
 						return err
 					}
 				}

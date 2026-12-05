@@ -15,7 +15,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func runAgentSessionProbe(c *cobra.Command, home, agent, directory string) map[string]any {
+func runAgentSessionProbe(c *cobra.Command, home, agent, directory, session string) map[string]any {
 	ctx, cancel := context.WithTimeout(c.Context(), 25*time.Second)
 	defer cancel()
 	result := doctor.SessionCheck("checkout_unavailable")
@@ -25,6 +25,9 @@ func runAgentSessionProbe(c *cobra.Command, home, agent, directory string) map[s
 			checkout = path
 			result = probeWatchStartup(ctx, c, home, agent, directory)
 		}
+	}
+	if agent == "codex" && result.Code == "watcher_ready" {
+		recordCodexDoctorReceipt(ctx, home, checkout, hookIdentity{Session: session}, false, true)
 	}
 	details := result.String() + "\nRetry with the same prompt after making a fix."
 	if checkout != "" {

@@ -106,7 +106,7 @@ func newNodeCodexPolicyCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			digest := watching.Key(codexReviewPolicyDecisionPath(store, proposal))
+			digest := codexReviewPolicyProposalDigest(store, proposal)
 			declined, err := codexReviewPolicyDeclined(store, proposal)
 			if err != nil {
 				return err
@@ -124,7 +124,7 @@ func newNodeCodexPolicyCommand() *cobra.Command {
 					return err
 				}
 			}
-			if decision != "" && expected == digest {
+			if decision != "" && expected == digest && proposal.State != "blocked" {
 				matched = true
 				if decision == "decline" {
 					err = declineCodexReviewPolicy(store, proposal)
@@ -132,7 +132,7 @@ func newNodeCodexPolicyCommand() *cobra.Command {
 				} else if declined {
 					return fmt.Errorf("explicit policy decline is preserved; revisit the decision before allowing it")
 				} else {
-					err = installCodexReviewPolicy(consent)
+					err = applyReviewedCodexPolicy(c.Context(), proposal, consent)
 				}
 				if err != nil {
 					return err
@@ -145,7 +145,7 @@ func newNodeCodexPolicyCommand() *cobra.Command {
 			if declined {
 				proposal.State = "declined"
 			}
-			if proposal.State != "configured" && !declined {
+			if proposal.State != "configured" && proposal.State != "blocked" && !declined {
 				exe, err := os.Executable()
 				if err != nil {
 					return err

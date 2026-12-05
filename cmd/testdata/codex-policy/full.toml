@@ -1,0 +1,13 @@
+# Keep this comment.
+model = "fixture-model"
+
+[auto_review] # Personal full policy
+policy = '''
+# Review policy
+Inspect command provenance and decline uploads beyond user authorization.
+Keep the session's sandbox, network, and organization restrictions in force.
+''' # Keep this trailing comment.
+timeout_ms = 25000
+
+[features]
+guardian_approval = true

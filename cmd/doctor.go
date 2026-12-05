@@ -22,7 +22,7 @@ func newDoctorCommand(app *application.App, api, profile *string) *cobra.Command
 	var browserSession, browserOrigin string
 	var allowUnconfiguredBrowserOrigin, browserHooks bool
 	var autoFix, allowClaudeReviewCommands bool
-	var autoAgent, autoManagerHome string
+	var autoAgent, autoManagerHome, codexEvents string
 	var noUpload, upload, asJSON, testSession bool
 	var tags []string
 	var setupErr error
@@ -39,7 +39,7 @@ func newDoctorCommand(app *application.App, api, profile *string) *cobra.Command
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if autoFix {
-				for _, flag := range []string{"browser-hooks", "api-url", "profile", "upload", "no-upload", "report", "output", "json", "email", "description", "name", "tag", "test-session"} {
+				for _, flag := range []string{"browser-hooks", "codex-events", "api-url", "profile", "upload", "no-upload", "report", "output", "json", "email", "description", "name", "tag", "test-session"} {
 					if cmd.Flags().Changed(flag) || cmd.InheritedFlags().Changed(flag) {
 						return fmt.Errorf("--auto-fix cannot be combined with --%s", flag)
 					}
@@ -62,8 +62,8 @@ func newDoctorCommand(app *application.App, api, profile *string) *cobra.Command
 			if cmd.Flags().Changed("allow-claude-review-commands") {
 				return fmt.Errorf("--allow-claude-review-commands requires --auto-fix")
 			}
-			if cmd.Flags().Changed("agent") || cmd.Flags().Changed("manager-home") {
-				return fmt.Errorf("--agent and --manager-home require --auto-fix")
+			if cmd.Flags().Changed("agent") || (!noUpload && (cmd.Flags().Changed("manager-home") || cmd.Flags().Changed("codex-events"))) {
+				return fmt.Errorf("--agent requires --auto-fix; local Codex diagnostics with --manager-home or --codex-events require --no-upload")
 			}
 			if browserHooks && !cmd.Flags().Changed("browser-session") {
 				return fmt.Errorf("--browser-hooks requires --browser-session")
@@ -155,6 +155,14 @@ func newDoctorCommand(app *application.App, api, profile *string) *cobra.Command
 			if err != nil {
 				return err
 			}
+			var codexReport map[string]any
+			if noUpload {
+				codexReport, err = collectCodexDoctor(cmd, repo, autoManagerHome, codexEvents)
+				if err != nil {
+					return err
+				}
+				report["codex"] = codexReport
+			}
 			report["contact"] = map[string]string{"name": name, "email": email}
 			report["tags"] = labels
 			if description != "" {
@@ -199,10 +207,13 @@ func newDoctorCommand(app *application.App, api, profile *string) *cobra.Command
 				return err
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Report saved to %s\n", output)
+			if codexReport != nil {
+				printCodexDoctor(cmd, codexReport)
+			}
 			for _, check := range report["checks"].([]any) {
 				evidence := check.(map[string]any)
 				fmt.Fprintln(cmd.OutOrStdout(), evidence["message"])
-				if next := evidence["next"]; next != nil {
+				if next := evidence["next"]; next != nil && codexReport == nil {
 					fmt.Fprintln(cmd.OutOrStdout(), next)
 				}
 			}
@@ -211,7 +222,7 @@ func newDoctorCommand(app *application.App, api, profile *string) *cobra.Command
 			for _, entry := range configs {
 				item, _ := entry.(map[string]any)
 				agent, _ := item["active_profile_agent"].(string)
-				if agent == "" {
+				if agent == "" || agent == "codex" && codexReport != nil {
 					continue
 				}
 				fmt.Fprintf(cmd.OutOrStdout(), "%s hooks: %v; activation: %v (%s)\n", agent, item["installation"], item["activation"], item["path"])
@@ -253,7 +264,8 @@ func newDoctorCommand(app *application.App, api, profile *string) *cobra.Command
 	command.Flags().BoolVar(&autoFix, "auto-fix", false, "open a Doctor session and apply supported local repairs")
 	command.Flags().BoolVar(&allowClaudeReviewCommands, "allow-claude-review-commands", false, "allow scoped Doomer review commands in the selected personal Claude profile")
 	command.Flags().StringVar(&autoAgent, "agent", "", "agent to repair with --auto-fix (codex or claude)")
-	command.Flags().StringVar(&autoManagerHome, "manager-home", "", "personal installer state directory for --auto-fix")
+	command.Flags().StringVar(&autoManagerHome, "manager-home", "", "personal installer state directory for --auto-fix or --no-upload")
+	command.Flags().StringVar(&codexEvents, "codex-events", "", "read a local app-server JSONL event capture for the current Codex thread (requires --no-upload)")
 	command.Flags().StringVar(&browserSession, "browser-session", "", "send status codes to a waiting troubleshooting page")
 	command.Flags().BoolVar(&browserHooks, "browser-hooks", false, "send hook installation status codes to the waiting troubleshooting page")
 	command.Flags().StringVar(&browserOrigin, "browser-origin", "https://doomer.ai", "origin from the waiting troubleshooting page")
