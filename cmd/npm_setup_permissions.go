@@ -314,6 +314,9 @@ func npmCodexPermissions(c *cobra.Command, o npmSetupOptions, files []string, st
 		}
 		targets = append(targets, target{file, report})
 		for _, policy := range report.Policies {
+			if policy.State == "blocked" {
+				fmt.Fprintln(c.ErrOrStderr(), policy.Action)
+			}
 			matched = matched || o.proposal != "" && npmCodexProposal(policy) == o.proposal
 		}
 	}

@@ -31,6 +31,7 @@ func TestMain(m *testing.M) {
 			panic(err)
 		}
 	}
+	detectedCodexVersion = func(context.Context) string { return "0.167.1" }
 	if err := os.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH")); err != nil {
 		panic(err)
 	}

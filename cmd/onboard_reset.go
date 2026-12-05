@@ -370,22 +370,24 @@ func (p *resetPlan) discoverAgent(agent, home string) {
 			}
 		}
 	}
-	policy, err := codexExtraPolicy(out)
-	if err != nil {
-		p.problem(agent, file, err)
-		return
-	}
-	remaining, n := resetRemovePolicies(policy)
-	if n > 0 {
-		out, err = patchCodexExtraPolicy(out, remaining)
+	for _, key := range []string{codexPolicyLegacy, codexPolicyCurrent} {
+		policy, err := codexAutoReviewString(out, key)
 		if err != nil {
 			p.problem(agent, file, err)
 			return
 		}
-		count += n
-	}
-	if strings.Contains(remaining, "Doomer repository review authorization") {
-		p.problem("reviewer policy", file, fmt.Errorf("unrecognized Doomer policy requires manual cleanup"))
+		remaining, n := resetRemovePolicies(policy)
+		if n > 0 {
+			out, err = editCodexAutoReviewString(out, key, remaining, remaining == "")
+			if err != nil {
+				p.problem(agent, file, err)
+				return
+			}
+			count += n
+		}
+		if strings.Contains(remaining, "Doomer repository review authorization") {
+			p.problem("reviewer policy", file, fmt.Errorf("unrecognized Doomer policy requires manual cleanup"))
+		}
 	}
 	if count > 0 {
 		p.edit("Codex settings", file, fmt.Sprintf("remove %d Doomer hooks, trust records and reviewer grants", count), data, out, mode)

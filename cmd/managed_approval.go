@@ -344,8 +344,16 @@ func finishApprovedCodexPolicy(s managed.Store, t *managed.Task, install bool) e
 		t.OnboardingPending = false
 		return s.Save(t)
 	}
-	if err := installCodexReviewPolicy(*evidence); err != nil {
-		return err
+	if proposal.State == "blocked" {
+		return fmt.Errorf("%s", proposal.Action)
+	}
+	if proposal.State != "configured" {
+		if proposal.PolicyKey == codexPolicyCurrent {
+			return fmt.Errorf("review and approve the exact current Auto-review settings proposal using doomer task codex-policy %s", t.Handle)
+		}
+		if err := installCodexReviewPolicy(*evidence); err != nil {
+			return err
+		}
 	}
 	t.OnboardingPending = false
 	return s.Save(t)

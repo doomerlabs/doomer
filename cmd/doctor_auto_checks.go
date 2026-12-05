@@ -200,15 +200,17 @@ func doctorAutoReviewerPermission(home, agent string, state npmSetupState, conse
 		if err != nil {
 			return "setup_agent_permissions_unknown"
 		}
-		policy, err := codexExtraPolicy(data)
-		if err != nil {
-			return "setup_agent_permissions_unknown"
-		}
-		for _, saved := range consent.CodexPolicies {
-			if saved.ConfigPath == config && saved.ExtraPolicy != "" {
-				if strings.Contains(policy, saved.ExtraPolicy) {
-					return "setup_agent_permissions_recorded"
-				}
+		// This check reports recorded text on disk. The running reviewer's
+		// policy key and activation are independent of that record.
+		for _, key := range []string{codexPolicyLegacy, codexPolicyCurrent} {
+			policy, err := codexAutoReviewString(data, key)
+			if err != nil {
+				return "setup_agent_permissions_unknown"
+			}
+			if slices.ContainsFunc(consent.CodexPolicies, func(saved nodeCodexPolicy) bool {
+				return saved.ConfigPath == config && saved.ExtraPolicy != "" && strings.Contains(policy, saved.ExtraPolicy)
+			}) {
+				return "setup_agent_permissions_recorded"
 			}
 		}
 		if slices.ContainsFunc(consent.CodexPolicies, func(saved nodeCodexPolicy) bool {

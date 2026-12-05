@@ -147,14 +147,12 @@ uploads, activating hooks, and completing a review are separate outcomes.
 After verified approval, Codex results include `codex_policy_status` for the
 active `$CODEX_HOME/config.toml` (using `~/.codex/config.toml` only when
 `CODEX_HOME` is unset). Status, migration and offer identity use this same path. The
-states are `missing`, `migration_required`, `configured`, and `unreadable`.
+states are `missing`, `migration_required`, `configured`, `blocked`, and `unreadable`.
 A shown proposal is not an installed policy. Older presentation-only markers are
 ignored, including v2 delivery markers. Unanswered proposals remain available. Only an
 explicit `doomer task codex-policy HANDLE --decline` suppresses the matching
 proposal, keyed by active config path, effective reviewer policy, and consent scope.
-A changed profile, scope, or policy receives its own decision. Successful installation
-clears the prior decline so removing the policy can be repaired again.
-Explicit declines remain deduplicated while status continues to report the gap.
+A changed profile, scope, or policy receives its own decision. An explicit decline remains in effect for its scope until the user revisits the decision.
 Edits to unrelated settings or comments do not trigger another offer.
 The proposal covers only the saved grant's account, service, profile and
 repository identity (including linked worktrees), or all repositories for the
@@ -172,19 +170,25 @@ Inspect or migrate an existing task:
 ```sh
 # Also retrieves the current proposal even if previously offered:
 doomer task codex-policy HANDLE
-# Only after explicitly approving the matching Codex settings change:
-doomer task codex-policy HANDLE --allow
+# Run the proposal's install_command only after approving it.
+# Current Codex proposals include the digest of the exact settings change.
+doomer task codex-policy HANDLE --allow --policy-proposal DIGEST
 ```
 
-The migration verifies account and current consent. It preserves unrelated
-policy, settings and comments, backs up the old config, and atomically replaces
-only its `extra_policy` string. Within that string, integration-wide consent
-allows removal of exact recognized legacy repository policy paragraphs for the same account, service and
-profile, then adds the integration policy. Within that same string, a
-repository-only grant removes recognized broader Codex policy for the same account, service and profile.
-It does not expand legacy upload
-grants, infer settings permission from upload permission, or change sandbox,
-approval-mode or hook settings. Invalid or unsupported TOML is left untouched.
+The migration verifies account and current consent. Codex 0.165 through 0.168
+supports supplemental `auto_review.extra_policy`. From 0.169, the releases
+verified through 0.174 use `auto_review.policy` as a replacement for the default
+policy text. An existing full local policy is required to propose a migration
+on those releases. If the baseline is missing, verify the effective policy
+with the Codex administrator before providing a full local policy. Use
+`/debug-config` in the affected Codex session to identify managed requirements
+or a higher-priority configuration source.
+
+Doomer removes only recognized legacy authorization superseded by the current
+scope and exact Doomer-owned legacy template overrides. It preserves unrelated
+policy text and TOML settings, saves a private backup, and writes the validated
+configuration atomically. Upload consent, Codex hook trust, and Auto-review
+authorization each require their own approval.
 
 File validation and runtime activation are distinct. Even when the state is
 `configured`, `activation` is `unverified`. Reload/restart Codex as needed and

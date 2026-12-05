@@ -187,12 +187,13 @@ func resetRemovePolicies(policy string) (string, int) {
 		}
 		var scope struct {
 			Account, Repository, Service, Profile, Agent string
-			AllRepositories                              bool `json:"all_repositories"`
+			AllRepositories                              bool   `json:"all_repositories"`
+			CredentialDirectory                          string `json:"credential_directory"`
 		}
 		if json.Unmarshal([]byte(lines[2]), &scope) == nil {
-			exact := proposedCodexReviewPolicy(managedConsentEvidence{Account: scope.Account, Repository: scope.Repository, Service: scope.Service, Profile: scope.Profile, Agent: scope.Agent, AllRepositories: scope.AllRepositories}).ExtraPolicy
-			if strings.HasPrefix(policy[i:], exact) {
-				policy = policy[:i] + policy[i+len(exact):]
+			exact := proposedCodexReviewPolicy(managedConsentEvidence{Account: scope.Account, Repository: scope.Repository, Service: scope.Service, Profile: scope.Profile, CredentialDirectory: scope.CredentialDirectory, Agent: scope.Agent, AllRepositories: scope.AllRepositories}).ExtraPolicy
+			if n := recognizedCodexPolicyLength(policy[i:], exact); n != 0 {
+				policy = policy[:i] + policy[i+n:]
 				count++
 				offset = i
 				continue
