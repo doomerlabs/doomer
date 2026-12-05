@@ -255,3 +255,25 @@ func TestCurrentCodexPolicyRemovesSupersededScopeWithCurrentPolicyPresent(t *tes
 		t.Fatal("migration failed to remove only the superseded scope", err)
 	}
 }
+
+func TestCodexDoctorFindsRecordedPolicyWithoutLaunchingCodex(t *testing.T) {
+	path, _ := currentCodexFixture(t)
+	detectedCodexVersion = func(context.Context) string {
+		t.Fatal("reading recorded policy launched Codex")
+		return ""
+	}
+	saved := nodeCodexPolicy{ConfigPath: path, ExtraPolicy: "fixture authorization"}
+	state := agentHookState{CodexPolicies: []nodeCodexPolicy{saved}}
+	for _, key := range []string{codexPolicyLegacy, codexPolicyCurrent} {
+		data, err := patchCodexAutoReviewString(nil, key, saved.ExtraPolicy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if got := doctorAutoReviewerPermission(t.TempDir(), "codex", nil, state, ""); got != "setup_agent_permissions_recorded" {
+			t.Fatalf("saved policy in %s: %s", key, got)
+		}
+	}
+}

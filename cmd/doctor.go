@@ -213,7 +213,7 @@ func newDoctorCommand(app *application.App, api, profile *string) *cobra.Command
 			for _, check := range report["checks"].([]any) {
 				evidence := check.(map[string]any)
 				fmt.Fprintln(cmd.OutOrStdout(), evidence["message"])
-				if next := evidence["next"]; next != nil && codexReport == nil {
+				if next := evidence["next"]; next != nil {
 					fmt.Fprintln(cmd.OutOrStdout(), next)
 				}
 			}
