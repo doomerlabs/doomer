@@ -31,9 +31,7 @@ func TestMain(m *testing.M) {
 			panic(err)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(dir, "codex"), []byte("#!/bin/sh\nprintf 'codex-cli 0.167.1\\n'\n"), 0700); err != nil {
-		panic(err)
-	}
+	detectedCodexVersion = func(context.Context) string { return "0.167.1" }
 	if err := os.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH")); err != nil {
 		panic(err)
 	}

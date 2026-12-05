@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -16,11 +17,9 @@ import (
 
 func currentCodexFixture(t *testing.T) (string, []byte) {
 	t.Helper()
-	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "codex"), []byte("#!/bin/sh\nprintf 'codex-cli 0.172.0\\n'\n"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	previous := detectedCodexVersion
+	detectedCodexVersion = func(context.Context) string { return "0.172.0" }
+	t.Cleanup(func() { detectedCodexVersion = previous })
 	profile := t.TempDir()
 	t.Setenv("CODEX_HOME", profile)
 	t.Setenv("HOME", t.TempDir())
@@ -159,8 +158,12 @@ func TestCurrentCodexDoctorApprovalEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	executable := mustExecutable()
-	if err := installNPMHookFile(filepath.Join(filepath.Dir(path), "hooks.json"), "codex", "--owner=doomer-node",
-		watching.Quote(executable)+" watch agent --agent=codex --owner=doomer-node --manager-home="+watching.Quote(manager)); err != nil {
+	owner := "--owner=doomer-node"
+	command, err := npmHookCommand(npmSetupOptions{home: manager, executable: executable}, "codex", owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := installNPMHookFile(filepath.Join(filepath.Dir(path), "hooks.json"), "codex", owner, command); err != nil {
 		t.Fatal(err)
 	}
 	api := "https://doomer.ai/api"

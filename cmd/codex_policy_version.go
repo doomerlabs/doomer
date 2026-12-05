@@ -25,7 +25,9 @@ const (
 
 var codexVersionPattern = regexp.MustCompile(`^codex-cli (0\.[0-9]+\.[0-9]+(?:[-+][a-zA-Z0-9.+-]+)?)$`)
 
-func detectedCodexVersion(ctx context.Context) string {
+var detectedCodexVersion = readCodexCLIVersion
+
+func readCodexCLIVersion(ctx context.Context) string {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	var output bytes.Buffer
