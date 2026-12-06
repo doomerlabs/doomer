@@ -107,6 +107,7 @@ func TestDoctorShowsActiveClaudeProfileHooks(t *testing.T) {
 	t.Setenv("CLAUDE_CONFIG_DIR", profile)
 	t.Setenv("CODEX_HOME", t.TempDir())
 	t.Setenv("CODEX_THREAD_ID", "")
+	t.Setenv("CLAUDECODE", "")
 	if err := os.WriteFile(filepath.Join(os.Getenv("CODEX_HOME"), "config.toml"), []byte("[auto_review]\npolicy = 'fixture full policy'\nextra_policy = 'fixture supplement'\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -133,6 +134,16 @@ func TestDoctorShowsActiveClaudeProfileHooks(t *testing.T) {
 	}
 	if err := json.Unmarshal(data, &report); err != nil || report.Codex.HookInstalled || !report.Codex.ConfigReadable || len(report.Codex.LegacyKeys) != 1 || report.Codex.LegacyKeys[0] != codexPolicyLegacy {
 		t.Fatalf("unexpected Codex diagnostics: %+v, %v", report.Codex, err)
+	}
+}
+
+func TestDoctorCodexReportKeepsActiveClaudeGuidance(t *testing.T) {
+	isolate(t)
+	t.Setenv("CODEX_HOME", t.TempDir())
+	t.Setenv("CLAUDECODE", "1")
+	out, err := execute(t, "", "doctor", "--repo", doctorRepo(t), "--no-upload", "--output", filepath.Join(t.TempDir(), "report.json"))
+	if err != nil || !strings.Contains(out, "Check the Doomer hook and its trust in the affected agent profile") {
+		t.Fatalf("Claude hook guidance: %v\n%s", err, out)
 	}
 }
 

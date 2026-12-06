@@ -272,7 +272,8 @@ func TestCodexDoctorChecksVersionAppropriateLocalPolicy(t *testing.T) {
 		{name: "unsupported version with saved rules", version: "0.1.0", config: legacy + current, want: "local_unverified", browser: "unknown"},
 		{name: "unknown version without saved rules", config: "policy = 'custom policy'\n", want: "unknown"},
 		{name: "managed replaces local policy", version: "0.172.0", config: current, want: "managed", requirements: "requirements.toml", browser: "unknown"},
-		{name: "invalid requirements are distinct from managed", version: "0.172.0", config: current, want: "requirements_unreadable", requirements: "malformed.toml", browser: "unknown"},
+		{name: "invalid requirements preserve local evidence", config: current, want: "saved_requirements_unreadable", requirements: "malformed.toml", browser: "unknown"},
+		{name: "unreadable requirements without local evidence", config: "policy = 'custom policy'\n", want: "requirements_unreadable", requirements: "malformed.toml", browser: "unknown"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path, _ := currentCodexFixture(t)
@@ -280,7 +281,8 @@ func TestCodexDoctorChecksVersionAppropriateLocalPolicy(t *testing.T) {
 				t.Fatal("reading recorded permissions launched Codex")
 				return ""
 			}
-			if err := os.WriteFile(path, []byte("[auto_review]\n"+tc.config), 0600); err != nil {
+			data := []byte("[auto_review]\n" + tc.config)
+			if err := os.WriteFile(path, data, 0600); err != nil {
 				t.Fatal(err)
 			}
 			if tc.requirements != "" {
@@ -289,7 +291,12 @@ func TestCodexDoctorChecksVersionAppropriateLocalPolicy(t *testing.T) {
 				}
 			}
 			state := agentHookState{CodexPolicies: []nodeCodexPolicy{{ConfigPath: path, ExtraPolicy: "fixture authorization"}}}
-			got := doctorAutoReviewerPermission(t.TempDir(), "codex", nil, state, "", tc.version)
+			got := ""
+			if tc.requirements == "" {
+				got = doctorAutoCodexLocalPermission(data, path, state, tc.version)
+			} else {
+				got = doctorAutoCodexReviewerPermission(t.Context(), t.TempDir(), state)
+			}
 			if got != "setup_agent_permissions_"+tc.want {
 				t.Fatalf("got %s, want %s", got, tc.want)
 			}
