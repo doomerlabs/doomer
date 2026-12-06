@@ -295,7 +295,9 @@ func TestCodexDoctorChecksVersionAppropriateLocalPolicy(t *testing.T) {
 			if tc.requirements == "" {
 				got = doctorAutoCodexLocalPermission(data, path, state, tc.version)
 			} else {
-				got = doctorAutoCodexReviewerPermission(t.Context(), t.TempDir(), state)
+				// The requirements are in CODEX_HOME. The separate fixture home tests
+				// that the diagnostic honors that profile instead of HOME/.codex.
+				got = doctorAutoCodexReviewerPermission(t.Context(), os.Getenv("HOME"), state)
 			}
 			if got != "setup_agent_permissions_"+tc.want {
 				t.Fatalf("got %s, want %s", got, tc.want)

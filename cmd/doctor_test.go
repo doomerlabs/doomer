@@ -103,10 +103,11 @@ func TestDoctorShowsActiveClaudeProfileHooks(t *testing.T) {
 	isolate(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	profile := filepath.Join(home, "claude-profile")
 	t.Setenv("CLAUDE_CONFIG_DIR", profile)
 	t.Setenv("CODEX_HOME", t.TempDir())
-	t.Setenv("CODEX_THREAD_ID", "")
+	t.Setenv("CODEX_THREAD_ID", "fixture-codex-thread")
 	t.Setenv("CLAUDECODE", "")
 	if err := os.WriteFile(filepath.Join(os.Getenv("CODEX_HOME"), "config.toml"), []byte("[auto_review]\npolicy = 'fixture full policy'\nextra_policy = 'fixture supplement'\n"), 0600); err != nil {
 		t.Fatal(err)
@@ -137,19 +138,35 @@ func TestDoctorShowsActiveClaudeProfileHooks(t *testing.T) {
 	}
 }
 
-func TestDoctorCodexReportKeepsActiveClaudeGuidance(t *testing.T) {
-	isolate(t)
-	t.Setenv("CODEX_HOME", t.TempDir())
-	t.Setenv("CLAUDECODE", "1")
-	out, err := execute(t, "", "doctor", "--repo", doctorRepo(t), "--no-upload", "--output", filepath.Join(t.TempDir(), "report.json"))
-	if err != nil || !strings.Contains(out, "Check the Doomer hook and its trust in the affected agent profile") {
-		t.Fatalf("Claude hook guidance: %v\n%s", err, out)
+func TestDoctorCodexReportKeepsGuidanceOutsideCodex(t *testing.T) {
+	for _, tc := range []struct{ name, claude, codex string }{
+		{name: "standalone terminal"},
+		{name: "Claude inside Codex environment", claude: "1", codex: "inherited-thread"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolate(t)
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("USERPROFILE", home)
+			t.Setenv("CODEX_HOME", t.TempDir())
+			t.Setenv("CLAUDECODE", tc.claude)
+			t.Setenv("CODEX_THREAD_ID", tc.codex)
+			out, err := execute(t, "", "doctor", "--repo", doctorRepo(t), "--no-upload", "--output", filepath.Join(t.TempDir(), "report.json"))
+			if err != nil || !strings.Contains(out, "Check the Doomer hook and its trust in the affected agent profile") {
+				t.Fatalf("hook guidance: %v\n%s", err, out)
+			}
+		})
 	}
 }
 
 func TestDoctorCodexReportKeepsCheckoutGuidance(t *testing.T) {
 	isolate(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("CODEX_HOME", t.TempDir())
+	t.Setenv("CODEX_THREAD_ID", "fixture-codex-thread")
+	t.Setenv("CLAUDECODE", "")
 	out, err := execute(t, "", "doctor", "--repo", t.TempDir(), "--no-upload", "--output", filepath.Join(t.TempDir(), "report.json"))
 	if err != nil || !strings.Contains(out, "Run Doctor from the affected checkout to inspect its review activity.") {
 		t.Fatalf("checkout guidance: %v\n%s", err, out)

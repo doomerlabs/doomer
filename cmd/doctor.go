@@ -210,13 +210,14 @@ func newDoctorCommand(app *application.App, api, profile *string) *cobra.Command
 			if codexReport != nil {
 				printCodexDoctor(cmd, codexReport)
 			}
+			inCodex := codexReport != nil && os.Getenv("CODEX_THREAD_ID") != "" && os.Getenv("CLAUDECODE") == ""
 			for _, check := range report["checks"].([]any) {
 				evidence := check.(map[string]any)
 				fmt.Fprintln(cmd.OutOrStdout(), evidence["message"])
 				// The Codex diagnosis replaces generic hook and watcher guidance.
 				// Keep checkout and recorded-review guidance for the evidence above.
 				code, _ := evidence["code"].(string)
-				redundant := codexReport != nil && os.Getenv("CLAUDECODE") == "" && (code == "hook_evidence_missing" || code == "review_evidence_missing")
+				redundant := inCodex && (code == "hook_evidence_missing" || code == "review_evidence_missing")
 				if next := evidence["next"]; next != nil && !redundant {
 					fmt.Fprintln(cmd.OutOrStdout(), next)
 				}

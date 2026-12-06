@@ -215,6 +215,8 @@ func doctorAutoCodexReviewerPermission(ctx context.Context, home string, consent
 	}) {
 		return "setup_agent_permissions_unknown"
 	}
+	// The explicit repair command needs the installed version to select the
+	// active key. The local policy reader itself does not run Codex.
 	return doctorAutoCodexLocalPermission(data, config, consent, detectedCodexVersion(ctx))
 }
 
