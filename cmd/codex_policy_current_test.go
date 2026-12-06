@@ -275,7 +275,10 @@ func TestCodexDoctorChecksVersionAppropriateLocalPolicy(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path, _ := currentCodexFixture(t)
-			detectedCodexVersion = func(context.Context) string { return tc.version }
+			detectedCodexVersion = func(context.Context) string {
+				t.Fatal("reading recorded permissions launched Codex")
+				return ""
+			}
 			if err := os.WriteFile(path, []byte("[auto_review]\n"+tc.config), 0600); err != nil {
 				t.Fatal(err)
 			}
@@ -285,7 +288,7 @@ func TestCodexDoctorChecksVersionAppropriateLocalPolicy(t *testing.T) {
 				}
 			}
 			state := agentHookState{CodexPolicies: []nodeCodexPolicy{{ConfigPath: path, ExtraPolicy: "fixture authorization"}}}
-			if got := doctorAutoReviewerPermission(t.Context(), t.TempDir(), "codex", nil, state, ""); got != "setup_agent_permissions_"+tc.want {
+			if got := doctorAutoReviewerPermission(t.TempDir(), "codex", nil, state, "", tc.version); got != "setup_agent_permissions_"+tc.want {
 				t.Fatalf("got %s, want %s", got, tc.want)
 			}
 		})

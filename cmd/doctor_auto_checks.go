@@ -53,7 +53,11 @@ func doctorAutoSetupChecks(c *cobra.Command, root, manager, agent string) []stri
 	}
 
 	consent, stateErr := state.consent()
-	permission := doctorAutoReviewerPermission(c.Context(), home, agent, state, consent, executable)
+	var codexVersion string
+	if agent == "codex" && len(consent.CodexPolicies) > 0 {
+		codexVersion = detectedCodexVersion(c.Context())
+	}
+	permission := doctorAutoReviewerPermission(home, agent, state, consent, executable, codexVersion)
 	auth, upload := "setup_auth_unknown", "setup_upload_unknown"
 	env, envErr := directoryWatchEnvironment(root)
 	if stateErr == nil && envErr == nil {
@@ -183,13 +187,13 @@ func repairDoctorClaudePermission(c *cobra.Command, manager string, target docto
 	if err != nil {
 		return "setup_agent_permissions_repair_failed", err
 	}
-	if doctorAutoReviewerPermission(c.Context(), home, "claude", state, consent, target.executable) != "setup_agent_permissions_recorded" {
+	if doctorAutoReviewerPermission(home, "claude", state, consent, target.executable, "") != "setup_agent_permissions_recorded" {
 		return "setup_agent_permissions_repair_failed", fmt.Errorf("could not verify the Claude reviewer rules after saving")
 	}
 	return "setup_agent_permissions_repaired", nil
 }
 
-func doctorAutoReviewerPermission(ctx context.Context, home, agent string, state npmSetupState, consent agentHookState, executable string) string {
+func doctorAutoReviewerPermission(home, agent string, state npmSetupState, consent agentHookState, executable, codexVersion string) string {
 	if home == "" {
 		return "setup_agent_permissions_unknown"
 	}
@@ -208,7 +212,7 @@ func doctorAutoReviewerPermission(ctx context.Context, home, agent string, state
 				return saved.ConfigPath == config && saved.ExtraPolicy != "" && strings.Contains(policy, saved.ExtraPolicy)
 			})
 		}
-		key := codexPolicyKey(detectedCodexVersion(ctx))
+		key := codexPolicyKey(codexVersion)
 		if key == "" {
 			for _, candidate := range []string{codexPolicyCurrent, codexPolicyLegacy} {
 				if text, err := codexAutoReviewString(data, candidate); err == nil && saved(text) {
