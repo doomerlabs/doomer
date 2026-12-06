@@ -107,7 +107,7 @@ func TestDoctorShowsActiveClaudeProfileHooks(t *testing.T) {
 	t.Setenv("CLAUDE_CONFIG_DIR", profile)
 	t.Setenv("CODEX_HOME", t.TempDir())
 	t.Setenv("CODEX_THREAD_ID", "")
-	if err := os.WriteFile(filepath.Join(os.Getenv("CODEX_HOME"), "config.toml"), []byte("[auto_review]\npolicy = 'fixture full policy'\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(os.Getenv("CODEX_HOME"), "config.toml"), []byte("[auto_review]\npolicy = 'fixture full policy'\nextra_policy = 'fixture supplement'\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	output := filepath.Join(t.TempDir(), "report.json")
@@ -116,8 +116,32 @@ func TestDoctorShowsActiveClaudeProfileHooks(t *testing.T) {
 		t.Fatal(out, err)
 	}
 	if !strings.Contains(out, "claude hooks: missing; activation: unverified") || !strings.Contains(out, "doomer hooks install --agent claude") || !strings.Contains(out, "$HOME/claude-profile/settings.json") ||
-		!strings.Contains(out, "Check the Doomer hook and its trust in the affected agent profile") {
+		strings.Contains(out, "Check the Doomer hook and its trust in the affected agent profile") || strings.Contains(out, "Verify the hook and watcher in the affected session") ||
+		strings.Count(out, "Run the Doomer installer for Codex with this CODEX_HOME.") != 1 {
 		t.Fatal(out)
+	}
+	data, err := os.ReadFile(output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var report struct {
+		Codex struct {
+			HookInstalled  bool     `json:"hook_installed"`
+			ConfigReadable bool     `json:"config_readable"`
+			LegacyKeys     []string `json:"legacy_policy_keys"`
+		} `json:"codex"`
+	}
+	if err := json.Unmarshal(data, &report); err != nil || report.Codex.HookInstalled || !report.Codex.ConfigReadable || len(report.Codex.LegacyKeys) != 1 || report.Codex.LegacyKeys[0] != codexPolicyLegacy {
+		t.Fatalf("unexpected Codex diagnostics: %+v, %v", report.Codex, err)
+	}
+}
+
+func TestDoctorCodexReportKeepsCheckoutGuidance(t *testing.T) {
+	isolate(t)
+	t.Setenv("CODEX_HOME", t.TempDir())
+	out, err := execute(t, "", "doctor", "--repo", t.TempDir(), "--no-upload", "--output", filepath.Join(t.TempDir(), "report.json"))
+	if err != nil || !strings.Contains(out, "Run Doctor from the affected checkout to inspect its review activity.") {
+		t.Fatalf("checkout guidance: %v\n%s", err, out)
 	}
 }
 

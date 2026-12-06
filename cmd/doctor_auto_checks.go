@@ -53,7 +53,7 @@ func doctorAutoSetupChecks(c *cobra.Command, root, manager, agent string) []stri
 	}
 
 	consent, stateErr := state.consent()
-	permission := doctorAutoReviewerPermission(home, agent, state, consent, executable)
+	permission := doctorAutoReviewerPermission(c.Context(), home, agent, state, consent, executable)
 	auth, upload := "setup_auth_unknown", "setup_upload_unknown"
 	env, envErr := directoryWatchEnvironment(root)
 	if stateErr == nil && envErr == nil {
@@ -183,35 +183,46 @@ func repairDoctorClaudePermission(c *cobra.Command, manager string, target docto
 	if err != nil {
 		return "setup_agent_permissions_repair_failed", err
 	}
-	if doctorAutoReviewerPermission(home, "claude", state, consent, target.executable) != "setup_agent_permissions_recorded" {
+	if doctorAutoReviewerPermission(c.Context(), home, "claude", state, consent, target.executable) != "setup_agent_permissions_recorded" {
 		return "setup_agent_permissions_repair_failed", fmt.Errorf("could not verify the Claude reviewer rules after saving")
 	}
 	return "setup_agent_permissions_repaired", nil
 }
 
-func doctorAutoReviewerPermission(home, agent string, state npmSetupState, consent agentHookState, executable string) string {
+func doctorAutoReviewerPermission(ctx context.Context, home, agent string, state npmSetupState, consent agentHookState, executable string) string {
 	if home == "" {
 		return "setup_agent_permissions_unknown"
 	}
 	file := watching.HookFile(home, agent)
 	if agent == "codex" {
+		if managed, err := codexManagedPolicy(filepath.Dir(file)); managed != "" || err != nil {
+			return "setup_agent_permissions_unknown"
+		}
 		config := filepath.Join(filepath.Dir(file), "config.toml")
 		data, err := readDoctorCodexConfig(config)
 		if err != nil {
 			return "setup_agent_permissions_unknown"
 		}
-		// This check reports recorded text on disk. The running reviewer's
-		// policy key and activation are independent of that record.
-		for _, key := range []string{codexPolicyLegacy, codexPolicyCurrent} {
-			policy, err := codexAutoReviewString(data, key)
-			if err != nil {
-				return "setup_agent_permissions_unknown"
-			}
-			if slices.ContainsFunc(consent.CodexPolicies, func(saved nodeCodexPolicy) bool {
+		saved := func(policy string) bool {
+			return slices.ContainsFunc(consent.CodexPolicies, func(saved nodeCodexPolicy) bool {
 				return saved.ConfigPath == config && saved.ExtraPolicy != "" && strings.Contains(policy, saved.ExtraPolicy)
-			}) {
-				return "setup_agent_permissions_recorded"
+			})
+		}
+		key := codexPolicyKey(detectedCodexVersion(ctx))
+		if key == "" {
+			for _, candidate := range []string{codexPolicyCurrent, codexPolicyLegacy} {
+				if text, err := codexAutoReviewString(data, candidate); err == nil && saved(text) {
+					return "setup_agent_permissions_local_unverified"
+				}
 			}
+			return "setup_agent_permissions_unknown"
+		}
+		policy, err := codexAutoReviewString(data, key)
+		if err != nil {
+			return "setup_agent_permissions_unknown"
+		}
+		if saved(policy) {
+			return "setup_agent_permissions_recorded"
 		}
 		if slices.ContainsFunc(consent.CodexPolicies, func(saved nodeCodexPolicy) bool {
 			return saved.ConfigPath == config && saved.ExtraPolicy != ""
@@ -281,6 +292,7 @@ func printDoctorAutoChecks(c *cobra.Command, checks []string) {
 		"setup_agent_permissions_incomplete":        "Agent permissions: this Claude profile is missing some scoped Doomer review rules.",
 		"setup_agent_permissions_no_personal_rules": "Agent permissions: this personal Claude profile has no matching Doomer allow rules or recorded reviewer choice.",
 		"setup_agent_permissions_unknown":           "Agent permissions: could not verify this profile's Doomer review permissions.",
+		"setup_agent_permissions_local_unverified":  "Agent permissions: saved Doomer rules are present locally. Check the Codex version used by this profile to identify its active Auto-review policy.",
 		"setup_auth_ready":                          "Authentication: account accepted by the configured service.",
 		"setup_auth_anonymous":                      "Authentication: anonymous Quick review identity available locally.",
 		"setup_auth_unavailable":                    "Authentication: credentials are missing, expired, or rejected.",

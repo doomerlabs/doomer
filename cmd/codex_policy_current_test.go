@@ -256,24 +256,38 @@ func TestCurrentCodexPolicyRemovesSupersededScopeWithCurrentPolicyPresent(t *tes
 	}
 }
 
-func TestCodexDoctorFindsRecordedPolicyWithoutLaunchingCodex(t *testing.T) {
-	path, _ := currentCodexFixture(t)
-	detectedCodexVersion = func(context.Context) string {
-		t.Fatal("reading recorded policy launched Codex")
-		return ""
-	}
-	saved := nodeCodexPolicy{ConfigPath: path, ExtraPolicy: "fixture authorization"}
-	state := agentHookState{CodexPolicies: []nodeCodexPolicy{saved}}
-	for _, key := range []string{codexPolicyLegacy, codexPolicyCurrent} {
-		data, err := patchCodexAutoReviewString(nil, key, saved.ExtraPolicy)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, data, 0600); err != nil {
-			t.Fatal(err)
-		}
-		if got := doctorAutoReviewerPermission(t.TempDir(), "codex", nil, state, ""); got != "setup_agent_permissions_recorded" {
-			t.Fatalf("saved policy in %s: %s", key, got)
-		}
+func TestCodexDoctorChecksVersionAppropriateLocalPolicy(t *testing.T) {
+	const legacy = "extra_policy = 'fixture authorization'\n"
+	const current = "policy = 'full policy with fixture authorization'\n"
+	for _, tc := range []struct {
+		name, version, config, want string
+		managed                     bool
+	}{
+		{name: "legacy", version: "0.167.1", config: legacy, want: "recorded"},
+		{name: "legacy only on current Codex", version: "0.172.0", config: legacy, want: "missing"},
+		{name: "stale legacy with custom policy", version: "0.172.0", config: legacy + "policy = 'custom policy'\n", want: "missing"},
+		{name: "current only", version: "0.172.0", config: current, want: "recorded"},
+		{name: "unused key has wrong type", version: "0.172.0", config: "extra_policy = true\n" + current, want: "recorded"},
+		{name: "active key has wrong type", version: "0.172.0", config: legacy + "policy = true\n", want: "unknown"},
+		{name: "unknown version with saved rules", config: legacy + current, want: "local_unverified"},
+		{name: "unknown version without saved rules", config: "policy = 'custom policy'\n", want: "unknown"},
+		{name: "managed replaces local policy", version: "0.172.0", config: current, want: "unknown", managed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path, _ := currentCodexFixture(t)
+			detectedCodexVersion = func(context.Context) string { return tc.version }
+			if err := os.WriteFile(path, []byte("[auto_review]\n"+tc.config), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if tc.managed {
+				if err := os.WriteFile(filepath.Join(filepath.Dir(path), "requirements.toml"), readCodexFixture(t, "requirements.toml"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			state := agentHookState{CodexPolicies: []nodeCodexPolicy{{ConfigPath: path, ExtraPolicy: "fixture authorization"}}}
+			if got := doctorAutoReviewerPermission(t.Context(), t.TempDir(), "codex", nil, state, ""); got != "setup_agent_permissions_"+tc.want {
+				t.Fatalf("got %s, want %s", got, tc.want)
+			}
+		})
 	}
 }

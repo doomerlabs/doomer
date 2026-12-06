@@ -213,7 +213,11 @@ func newDoctorCommand(app *application.App, api, profile *string) *cobra.Command
 			for _, check := range report["checks"].([]any) {
 				evidence := check.(map[string]any)
 				fmt.Fprintln(cmd.OutOrStdout(), evidence["message"])
-				if next := evidence["next"]; next != nil {
+				// The Codex diagnosis replaces generic hook and watcher guidance.
+				// Keep checkout and recorded-review guidance for the evidence above.
+				code, _ := evidence["code"].(string)
+				redundant := codexReport != nil && (code == "hook_evidence_missing" || code == "review_evidence_missing")
+				if next := evidence["next"]; next != nil && !redundant {
 					fmt.Fprintln(cmd.OutOrStdout(), next)
 				}
 			}
