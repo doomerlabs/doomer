@@ -199,8 +199,12 @@ func doctorAutoReviewerPermission(home, agent string, state npmSetupState, conse
 	}
 	file := watching.HookFile(home, agent)
 	if agent == "codex" {
-		if managed, err := codexManagedPolicy(filepath.Dir(file)); managed != "" || err != nil {
-			return "setup_agent_permissions_unknown"
+		managed, err := codexManagedPolicy(filepath.Dir(file))
+		if err != nil {
+			return "setup_agent_permissions_requirements_unreadable"
+		}
+		if managed != "" {
+			return "setup_agent_permissions_managed"
 		}
 		config := filepath.Join(filepath.Dir(file), "config.toml")
 		data, err := readDoctorCodexConfig(config)
@@ -216,6 +220,9 @@ func doctorAutoReviewerPermission(home, agent string, state npmSetupState, conse
 		if key == "" {
 			for _, candidate := range []string{codexPolicyCurrent, codexPolicyLegacy} {
 				if text, err := codexAutoReviewString(data, candidate); err == nil && saved(text) {
+					if codexVersion == "" {
+						return "setup_agent_permissions_version_detection_failed"
+					}
 					return "setup_agent_permissions_local_unverified"
 				}
 			}
@@ -278,32 +285,49 @@ func doctorAutoReviewerPermission(home, agent string, state npmSetupState, conse
 	return "setup_agent_permissions_recorded"
 }
 
+// The browser protocol accepts a fixed set of setup codes. The terminal
+// retains the specific reason that the local Codex policy is unverified.
+func doctorAutoBrowserChecks(checks []string) []string {
+	result := slices.Clone(checks)
+	for i, check := range result {
+		switch check {
+		case "setup_agent_permissions_local_unverified", "setup_agent_permissions_version_detection_failed",
+			"setup_agent_permissions_managed", "setup_agent_permissions_requirements_unreadable":
+			result[i] = "setup_agent_permissions_unknown"
+		}
+	}
+	return result
+}
+
 func printDoctorAutoChecks(c *cobra.Command, checks []string) {
 	messages := map[string]string{
-		"setup_binary_ready":                        "Executable: configured Doomer CLI matches and can run.",
-		"setup_binary_unavailable":                  "Executable: configured Doomer CLI is missing, inaccessible, or points to another installation.",
-		"setup_skill_restored":                      "Skill: restored and verified the link to the installed Doomer skill.",
-		"setup_skill_restore_unverified":            "Skill: restored the link, but could not verify the Doomer skill.",
-		"setup_skill_restore_failed":                "Skill: Doctor could not restore the Doomer skill link.",
-		"setup_skill_ready":                         "Skill: found a readable Doomer skill for this agent profile.",
-		"setup_skill_unavailable":                   "Skill: Doomer skill is missing or unreadable for this agent profile.",
-		"setup_skill_unknown":                       "Skill: could not resolve the skill location.",
-		"setup_agent_permissions_repaired":          "Agent permissions: restored and verified the scoped Doomer review rules.",
-		"setup_agent_permissions_repair_failed":     "Agent permissions: Doctor could not complete or verify the repair.",
-		"setup_agent_permissions_recorded":          "Agent permissions: found Doomer review rules in the agent settings.",
-		"setup_agent_permissions_denied":            "Agent permissions: Doomer review commands were declined or denied.",
-		"setup_agent_permissions_missing":           "Agent permissions: previously approved Doomer rules are missing.",
-		"setup_agent_permissions_incomplete":        "Agent permissions: this Claude profile is missing some scoped Doomer review rules.",
-		"setup_agent_permissions_no_personal_rules": "Agent permissions: this personal Claude profile has no matching Doomer allow rules or recorded reviewer choice.",
-		"setup_agent_permissions_unknown":           "Agent permissions: could not verify this profile's Doomer review permissions.",
-		"setup_agent_permissions_local_unverified":  "Agent permissions: saved Doomer rules are present locally. Check the Codex version used by this profile to identify its active Auto-review policy.",
-		"setup_auth_ready":                          "Authentication: account accepted by the configured service.",
-		"setup_auth_anonymous":                      "Authentication: anonymous Quick review identity available locally.",
-		"setup_auth_unavailable":                    "Authentication: credentials are missing, expired, or rejected.",
-		"setup_auth_unknown":                        "Authentication: could not verify credentials with the configured service.",
-		"setup_upload_ready":                        "Upload approval: saved approval covers this checkout, agent, and service.",
-		"setup_upload_missing":                      "Upload approval: no saved approval for this checkout, agent, and service.",
-		"setup_upload_unknown":                      "Upload approval: could not verify saved approval.",
+		"setup_binary_ready":                               "Executable: configured Doomer CLI matches and can run.",
+		"setup_binary_unavailable":                         "Executable: configured Doomer CLI is missing, inaccessible, or points to another installation.",
+		"setup_skill_restored":                             "Skill: restored and verified the link to the installed Doomer skill.",
+		"setup_skill_restore_unverified":                   "Skill: restored the link, but could not verify the Doomer skill.",
+		"setup_skill_restore_failed":                       "Skill: Doctor could not restore the Doomer skill link.",
+		"setup_skill_ready":                                "Skill: found a readable Doomer skill for this agent profile.",
+		"setup_skill_unavailable":                          "Skill: Doomer skill is missing or unreadable for this agent profile.",
+		"setup_skill_unknown":                              "Skill: could not resolve the skill location.",
+		"setup_agent_permissions_repaired":                 "Agent permissions: restored and verified the scoped Doomer review rules.",
+		"setup_agent_permissions_repair_failed":            "Agent permissions: Doctor could not complete or verify the repair.",
+		"setup_agent_permissions_recorded":                 "Agent permissions: found Doomer review rules in the agent settings.",
+		"setup_agent_permissions_denied":                   "Agent permissions: Doomer review commands were declined or denied.",
+		"setup_agent_permissions_missing":                  "Agent permissions: previously approved Doomer rules are missing.",
+		"setup_agent_permissions_incomplete":               "Agent permissions: this Claude profile is missing some scoped Doomer review rules.",
+		"setup_agent_permissions_no_personal_rules":        "Agent permissions: this personal Claude profile has no matching Doomer allow rules or recorded reviewer choice.",
+		"setup_agent_permissions_unknown":                  "Agent permissions: could not verify this profile's Doomer review permissions.",
+		"setup_agent_permissions_local_unverified":         "Agent permissions: saved Doomer rules are present locally. Check the Auto-review setting for this unsupported Codex version.",
+		"setup_agent_permissions_version_detection_failed": "Agent permissions: saved Doomer rules are present locally. Run codex --version for this profile to check why version detection failed.",
+		"setup_agent_permissions_managed":                  "Agent permissions: ask your Codex administrator to inspect the active guardian_policy_config.",
+		"setup_agent_permissions_requirements_unreadable":  "Agent permissions: ask your Codex administrator to check unreadable or malformed requirements before making a local policy change.",
+		"setup_auth_ready":                                 "Authentication: account accepted by the configured service.",
+		"setup_auth_anonymous":                             "Authentication: anonymous Quick review identity available locally.",
+		"setup_auth_unavailable":                           "Authentication: credentials are missing, expired, or rejected.",
+		"setup_auth_unknown":                               "Authentication: could not verify credentials with the configured service.",
+		"setup_upload_ready":                               "Upload approval: saved approval covers this checkout, agent, and service.",
+		"setup_upload_missing":                             "Upload approval: no saved approval for this checkout, agent, and service.",
+		"setup_upload_unknown":                             "Upload approval: could not verify saved approval.",
 	}
 	for _, check := range checks {
 		fmt.Fprintln(c.OutOrStdout(), messages[check])

@@ -260,8 +260,7 @@ func TestCodexDoctorChecksVersionAppropriateLocalPolicy(t *testing.T) {
 	const legacy = "extra_policy = 'fixture authorization'\n"
 	const current = "policy = 'full policy with fixture authorization'\n"
 	for _, tc := range []struct {
-		name, version, config, want string
-		managed                     bool
+		name, version, config, want, requirements, browser string
 	}{
 		{name: "legacy", version: "0.167.1", config: legacy, want: "recorded"},
 		{name: "legacy only on current Codex", version: "0.172.0", config: legacy, want: "missing"},
@@ -269,9 +268,11 @@ func TestCodexDoctorChecksVersionAppropriateLocalPolicy(t *testing.T) {
 		{name: "current only", version: "0.172.0", config: current, want: "recorded"},
 		{name: "unused key has wrong type", version: "0.172.0", config: "extra_policy = true\n" + current, want: "recorded"},
 		{name: "active key has wrong type", version: "0.172.0", config: legacy + "policy = true\n", want: "unknown"},
-		{name: "unknown version with saved rules", config: legacy + current, want: "local_unverified"},
+		{name: "failed version probe with saved rules", config: legacy + current, want: "version_detection_failed", browser: "unknown"},
+		{name: "unsupported version with saved rules", version: "0.1.0", config: legacy + current, want: "local_unverified", browser: "unknown"},
 		{name: "unknown version without saved rules", config: "policy = 'custom policy'\n", want: "unknown"},
-		{name: "managed replaces local policy", version: "0.172.0", config: current, want: "unknown", managed: true},
+		{name: "managed replaces local policy", version: "0.172.0", config: current, want: "managed", requirements: "requirements.toml", browser: "unknown"},
+		{name: "invalid requirements are distinct from managed", version: "0.172.0", config: current, want: "requirements_unreadable", requirements: "malformed.toml", browser: "unknown"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path, _ := currentCodexFixture(t)
@@ -282,14 +283,23 @@ func TestCodexDoctorChecksVersionAppropriateLocalPolicy(t *testing.T) {
 			if err := os.WriteFile(path, []byte("[auto_review]\n"+tc.config), 0600); err != nil {
 				t.Fatal(err)
 			}
-			if tc.managed {
-				if err := os.WriteFile(filepath.Join(filepath.Dir(path), "requirements.toml"), readCodexFixture(t, "requirements.toml"), 0600); err != nil {
+			if tc.requirements != "" {
+				if err := os.WriteFile(filepath.Join(filepath.Dir(path), "requirements.toml"), readCodexFixture(t, tc.requirements), 0600); err != nil {
 					t.Fatal(err)
 				}
 			}
 			state := agentHookState{CodexPolicies: []nodeCodexPolicy{{ConfigPath: path, ExtraPolicy: "fixture authorization"}}}
-			if got := doctorAutoReviewerPermission(t.TempDir(), "codex", nil, state, "", tc.version); got != "setup_agent_permissions_"+tc.want {
+			got := doctorAutoReviewerPermission(t.TempDir(), "codex", nil, state, "", tc.version)
+			if got != "setup_agent_permissions_"+tc.want {
 				t.Fatalf("got %s, want %s", got, tc.want)
+			}
+			wantBrowser := tc.browser
+			if wantBrowser == "" {
+				wantBrowser = tc.want
+			}
+			checks := []string{got}
+			if browser := doctorAutoBrowserChecks(checks); browser[0] != "setup_agent_permissions_"+wantBrowser || checks[0] != got {
+				t.Fatalf("unexpected browser checks %v or changed local checks %v", browser, checks)
 			}
 		})
 	}

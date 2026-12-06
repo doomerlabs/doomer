@@ -71,7 +71,7 @@ func runDoctorAutoFix(c *cobra.Command, repo, agent, manager, browserOrigin, bro
 		reportCtx, cancel := context.WithTimeout(c.Context(), 10*time.Second)
 		defer cancel()
 		payload := map[string]any{"action": "submit", "code": browserSession, "result": map[string]any{
-			"source": "native", "checks": append([]string{status}, checks...),
+			"source": "native", "checks": append([]string{status}, doctorAutoBrowserChecks(checks)...),
 		}}
 		if browserReceipt != "" {
 			payload["autoReceipt"] = browserReceipt
@@ -157,7 +157,7 @@ func runDoctorAutoFix(c *cobra.Command, repo, agent, manager, browserOrigin, bro
 	}}
 	if browserSession != "" {
 		start["browserCode"] = browserSession
-		start["diagnosis"] = append([]string{finding}, checks...)
+		start["diagnosis"] = append([]string{finding}, doctorAutoBrowserChecks(checks)...)
 	}
 	if err := postDoctorAuto(ctx, endpoint, start, &plan); err != nil {
 		return err
