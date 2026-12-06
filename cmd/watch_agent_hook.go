@@ -201,7 +201,7 @@ func runAgentWatchHook(c *cobra.Command, home, agent string, event ...string) (m
 			// Copilot displays the Stop continuation, but discards prompt-hook output.
 			return empty, watching.Write(copilotProbe, true)
 		}
-		probe := runAgentSessionProbe(c, home, agent, input.CWD)
+		probe := runAgentSessionProbe(c, home, agent, input.CWD, input.Session)
 		if agent == antigravityAgent {
 			return antigravityProbeOutput(probe), nil
 		}
@@ -258,7 +258,7 @@ func runAgentWatchHook(c *cobra.Command, home, agent string, event ...string) (m
 			input.Message = copilotTurnReply(input.Session, transcript)
 			if receipt, err := os.Lstat(copilotProbe); err == nil && receipt.Mode().IsRegular() &&
 				os.Remove(copilotProbe) == nil && time.Since(receipt.ModTime()) < 10*time.Minute && !input.StopActive {
-				probe := runAgentSessionProbe(c, home, agent, input.CWD)
+				probe := runAgentSessionProbe(c, home, agent, input.CWD, input.Session)
 				details := probe["hookSpecificOutput"].(map[string]any)["additionalContext"].(string)
 				return copilotContinue("Report this Doomer diagnostic to the user, then finish. " + details), nil
 			}
@@ -334,6 +334,16 @@ func runAgentWatchHook(c *cobra.Command, home, agent string, event ...string) (m
 				return copilotStopFeedback(result, watcher.ControlKey, input.StopActive), nil
 			}
 			report := makeFeedbackReport(result)
+			if report.Complete && len(report.Errors) == 0 && len(result.Results) != 0 && agent == "codex" {
+				if root, err := livewatch.Root(ctx, watcher.Directory); err == nil {
+					for _, review := range result.Results {
+						if review.Status == "ready" && review.ID != "" && review.Repository == root {
+							recordCodexDoctorReceipt(ctx, home, watcher.Directory, id, true, false)
+							break
+						}
+					}
+				}
+			}
 			feedback := codexStopFeedback(result, input.StopActive)
 			unansweredWithoutContinuation := report.Unanswered > 0 && feedback["decision"] != "block"
 			noticeWithoutContinuation := report.NoticesPending && feedback["decision"] != "block" && !result.ReviewPending
@@ -371,6 +381,9 @@ func runAgentWatchHook(c *cobra.Command, home, agent string, event ...string) (m
 		} else {
 			if existing.Directory != directory {
 				return empty, fmt.Errorf("this turn already has a watcher with different configuration")
+			}
+			if agent == "codex" {
+				recordCodexDoctorReceipt(ctx, home, directory, id, false, false)
 			}
 			return watchAgentContextForAgent(id.Key(), agent, directory), nil
 		}
@@ -415,6 +428,9 @@ func runAgentWatchHook(c *cobra.Command, home, agent string, event ...string) (m
 			}
 			if agent == antigravityAgent {
 				return antigravityWatchContext(result.ControlKey, directory), nil
+			}
+			if agent == "codex" {
+				recordCodexDoctorReceipt(ctx, home, directory, id, false, false)
 			}
 			return watchAgentContextForAgent(id.Key(), agent, directory), nil
 		}

@@ -108,6 +108,9 @@ func restoreDoctorCodexPolicy(c *cobra.Command, root, manager string, target doc
 		}
 	}
 	path := filepath.Join(filepath.Dir(target.file), "config.toml")
+	if codexPolicyKey(detectedCodexVersion(c.Context())) != codexPolicyLegacy {
+		return fmt.Errorf("review the Codex Auto-review policy proposal in the installer for this profile")
+	}
 	if _, err := readDoctorCodexConfig(path); err != nil {
 		return err
 	}

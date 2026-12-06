@@ -204,6 +204,9 @@ func inspectCodexPolicy(consent managedConsentEvidence) (*codexReviewPolicy, *co
 		status.Error = err.Error()
 	} else {
 		status.ConfigPath, status.State = p.ConfigPath, p.State
+		if p.Action != "" {
+			status.Action = p.Action
+		}
 	}
 	return p, status
 }
