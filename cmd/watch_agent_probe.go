@@ -24,7 +24,7 @@ type watchStartupProbe struct {
 func runAgentSessionProbe(c *cobra.Command, home, agent, directory, session string) map[string]any {
 	ctx, cancel := context.WithTimeout(c.Context(), 25*time.Second)
 	defer cancel()
-	result := doctor.SessionCheck("workspace_unavailable")
+	result := doctor.SessionCheck("checkout_unavailable")
 	directory, err := filepath.EvalSymlinks(directory)
 	if err == nil && filepath.IsAbs(directory) {
 		if info, err := os.Stat(directory); err == nil && info.IsDir() {
@@ -38,7 +38,7 @@ func runAgentSessionProbe(c *cobra.Command, home, agent, directory, session stri
 		}
 	}
 	details := result.String() + "\nRetry with the same prompt after making a fix."
-	if result.Code != "workspace_unavailable" {
+	if result.Code != "checkout_unavailable" {
 		details += "\nWorkspace: " + watching.Quote(doctor.RedactDescription(directory))
 	}
 	return map[string]any{

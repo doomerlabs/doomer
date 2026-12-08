@@ -26,7 +26,7 @@ func SessionCheck(code string) SessionResult {
 	switch code {
 	case "watcher_ready":
 		return SessionResult{code, "Hook and watcher verified", "Watcher initialized for an approved target in this workspace", "Run a first Quick review with a small edit after confirming upload approval."}
-	case "workspace_unavailable":
+	case "checkout_unavailable":
 		return SessionResult{code, "Workspace directory unavailable", "Agent called the hook", "Open the affected folder in this agent and retry the same prompt."}
 	case "upload_approval_missing":
 		return SessionResult{code, "Upload approval required", "Agent called the hook", "Check upload approval for the folder or its nested repositories for the selected service, then retry the same prompt."}

@@ -36,9 +36,6 @@ func TestAgentSessionProbeUsesInstalledHookPathWithoutNetwork(t *testing.T) {
 	if err := os.Mkdir(subdirectory, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(subdirectory, ".doomer.env"), []byte("DOOMER_API_URL=http://127.0.0.1:1/api\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -55,6 +52,10 @@ func TestAgentSessionProbeUsesInstalledHookPathWithoutNetwork(t *testing.T) {
 	t.Setenv("DOOMER_CONFIG_DIR", t.TempDir())
 	codexHome := t.TempDir()
 	t.Setenv("CODEX_HOME", codexHome)
+	plain, err = filepath.EvalSymlinks(plain)
+	if err != nil {
+		t.Fatal(err)
+	}
 	receiptPath := codexDoctorReceiptPath(home, filepath.Join(codexHome, "config.toml"), repo, "probe-session")
 	t.Setenv("DOOMER_API_URL", service.URL+"/api")
 
@@ -97,15 +98,31 @@ func TestAgentSessionProbeUsesInstalledHookPathWithoutNetwork(t *testing.T) {
 			if err := os.Remove(statePath); err != nil && !os.IsNotExist(err) {
 				t.Fatal(err)
 			}
-			probe(t, agent, filepath.Join(plain, "missing"), "workspace_unavailable")
+			probe(t, agent, filepath.Join(plain, "missing"), "checkout_unavailable")
+			probe(t, agent, filepath.Join(repo, "probe-fixture.txt"), "checkout_unavailable")
 			probe(t, agent, plain, "upload_approval_missing")
 			probe(t, agent, repo, "upload_approval_missing")
 			if err := os.WriteFile(statePath, []byte(state), 0600); err != nil {
 				t.Fatal(err)
 			}
+			routingFile := filepath.Join(subdirectory, ".doomer.env")
+			if err := os.WriteFile(routingFile, []byte("DOOMER_API_URL=http://127.0.0.1:1/api\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
 			probe(t, agent, subdirectory, "upload_approval_missing")
-			probe(t, agent, repo, "watcher_ready")
+			if err := os.Remove(routingFile); err != nil {
+				t.Fatal(err)
+			}
+			probe(t, agent, subdirectory, "watcher_ready")
 			probe(t, agent, plain, "watcher_ready")
+			if agent == "codex" {
+				for _, directory := range []string{plain, subdirectory} {
+					path := codexDoctorReceiptPath(home, filepath.Join(codexHome, "config.toml"), directory, "probe-session")
+					if _, err := os.Stat(path); !os.IsNotExist(err) {
+						t.Fatalf("expected no separate Codex probe receipt for %s, got %v", directory, err)
+					}
+				}
+			}
 			if err := os.WriteFile(statePath, []byte(scopedState), 0600); err != nil {
 				t.Fatal(err)
 			}
