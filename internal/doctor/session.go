@@ -12,7 +12,9 @@ const SessionPrompt = `Doomer Doctor: Test this session
 Please check the Quick review hook and watcher in this chat without editing files or sending source. Report only the live Doctor result from this turn, including the last confirmed step and next action. If no live Doctor result arrived, say “No hook receipt for this session” and ask me to check that the Doomer prompt hook is loaded and trusted in this agent profile, then retry this prompt.`
 
 func IsSessionPrompt(prompt string) bool {
-	return strings.TrimSpace(strings.ReplaceAll(prompt, "\r\n", "\n")) == SessionPrompt
+	prompt = strings.TrimSpace(strings.ReplaceAll(prompt, "\r\n", "\n"))
+	// Codex Desktop can serialize pasted newlines as Markdown hard breaks.
+	return strings.ReplaceAll(prompt, "\\\n", "\n") == SessionPrompt
 }
 
 type SessionResult struct {

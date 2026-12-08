@@ -61,9 +61,13 @@ func TestAgentSessionProbeUsesInstalledHookPathWithoutNetwork(t *testing.T) {
 
 	probe := func(t *testing.T, agent, cwd, want string) {
 		t.Helper()
+		prompt := doctor.SessionPrompt
+		if agent == "codex" {
+			prompt = strings.ReplaceAll(prompt, "\n", "\\\n")
+		}
 		input, err := json.Marshal(watching.HookInput{
 			Event: "UserPromptSubmit", Session: "probe-session", Turn: "probe-turn", CWD: cwd,
-			Prompt: doctor.SessionPrompt,
+			Prompt: prompt,
 		})
 		if err != nil {
 			t.Fatal(err)
