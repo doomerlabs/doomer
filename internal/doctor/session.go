@@ -25,15 +25,15 @@ type SessionResult struct {
 func SessionCheck(code string) SessionResult {
 	switch code {
 	case "watcher_ready":
-		return SessionResult{code, "Hook and watcher verified", "Watcher initialized for this checkout", "Run a first Quick review with a small edit after confirming upload approval."}
-	case "checkout_unavailable":
-		return SessionResult{code, "Git checkout unavailable", "Agent called the hook", "Open the affected Git checkout in this agent and retry the same prompt."}
+		return SessionResult{code, "Hook and watcher verified", "Watcher initialized for an approved target in this workspace", "Run a first Quick review with a small edit after confirming upload approval."}
+	case "workspace_unavailable":
+		return SessionResult{code, "Workspace directory unavailable", "Agent called the hook", "Open the affected folder in this agent and retry the same prompt."}
 	case "upload_approval_missing":
-		return SessionResult{code, "Checkout upload approval required", "Agent called the hook", "Check this checkout’s upload scope for the selected service, then retry the same prompt."}
+		return SessionResult{code, "Upload approval required", "Agent called the hook", "Check upload approval for the folder or its nested repositories for the selected service, then retry the same prompt."}
 	case "watcher_credentials_unavailable":
 		return SessionResult{code, "Watcher credentials unavailable", "Agent called the hook", "Check the selected account and profile with doomer doctor --no-upload, then retry the same prompt."}
 	default:
-		return SessionResult{"watcher_startup_unverified", "Watcher startup unverified", "Agent called the hook", "Run doomer doctor --no-upload in this checkout to inspect the installation and watcher settings."}
+		return SessionResult{"watcher_startup_unverified", "Watcher startup unverified", "Agent called the hook", "Run doomer doctor --no-upload in this workspace to inspect the installation and watcher settings."}
 	}
 }
 

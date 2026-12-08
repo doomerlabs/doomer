@@ -28,7 +28,7 @@ func TestAgentSessionProbeUsesInstalledHookPathWithoutNetwork(t *testing.T) {
 	}))
 	defer service.Close()
 
-	home, repo := t.TempDir(), newWatchTestRepo(t)
+	home, repo, plain := t.TempDir(), newWatchTestRepo(t), t.TempDir()
 	if err := os.WriteFile(filepath.Join(repo, "probe-fixture.txt"), []byte("Already untracked source"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -53,6 +53,9 @@ func TestAgentSessionProbeUsesInstalledHookPathWithoutNetwork(t *testing.T) {
 	t.Setenv("DOOMER_AGENT_HOOK_TEST_PROCESS", "1")
 	t.Setenv("DOOMER_TOKEN", "")
 	t.Setenv("DOOMER_CONFIG_DIR", t.TempDir())
+	codexHome := t.TempDir()
+	t.Setenv("CODEX_HOME", codexHome)
+	receiptPath := codexDoctorReceiptPath(home, filepath.Join(codexHome, "config.toml"), repo, "probe-session")
 	t.Setenv("DOOMER_API_URL", service.URL+"/api")
 
 	probe := func(t *testing.T, agent, cwd, want string) {
@@ -86,6 +89,7 @@ func TestAgentSessionProbeUsesInstalledHookPathWithoutNetwork(t *testing.T) {
 		}
 	}
 	api := service.URL + "/api"
+	scopedState := fmt.Sprintf(`{"version":1,"api":%q,"identities":{%q:"test"},"grants":[{"scope":"repository","api":%q,"repo":%q,"agents":["codex","claude"],"approvedAt":"2026-11-12T12:00:00Z"}]}`, api, api, api, repo)
 	state := `{"version":1,"api":` + fmt.Sprintf("%q", api) + `,"identities":{` + fmt.Sprintf("%q", api) + `:"test"},"grants":[{"scope":"global","api":` + fmt.Sprintf("%q", api) + `,"approvedAt":"2026-11-12T12:00:00Z"}]}`
 	for _, agent := range []string{"codex", "claude"} {
 		t.Run(agent, func(t *testing.T) {
@@ -93,13 +97,29 @@ func TestAgentSessionProbeUsesInstalledHookPathWithoutNetwork(t *testing.T) {
 			if err := os.Remove(statePath); err != nil && !os.IsNotExist(err) {
 				t.Fatal(err)
 			}
-			probe(t, agent, t.TempDir(), "checkout_unavailable")
+			probe(t, agent, filepath.Join(plain, "missing"), "workspace_unavailable")
+			probe(t, agent, plain, "upload_approval_missing")
 			probe(t, agent, repo, "upload_approval_missing")
 			if err := os.WriteFile(statePath, []byte(state), 0600); err != nil {
 				t.Fatal(err)
 			}
 			probe(t, agent, subdirectory, "upload_approval_missing")
 			probe(t, agent, repo, "watcher_ready")
+			probe(t, agent, plain, "watcher_ready")
+			if err := os.WriteFile(statePath, []byte(scopedState), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(receiptPath); err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			probe(t, agent, filepath.Dir(repo), "watcher_ready")
+			if agent == "codex" {
+				var receipt codexDoctorReceipt
+				if err := watching.Read(receiptPath, &receipt); err != nil || !receipt.Probe || receipt.Directory != repo {
+					t.Fatalf("expected Codex probe receipt for nested repository: %+v, %v", receipt, err)
+				}
+			}
+			probe(t, agent, plain, "upload_approval_missing")
 		})
 	}
 	if got := calls.Load(); got != 0 {
