@@ -24,8 +24,8 @@ make build
 Use the Node manager for installation, updates, consent and agent hooks:
 
 ```sh
-npx @doomerlabs/doomer install
-npx @doomerlabs/doomer doctor --json
+npx @doomerlabs/doomer@beta install
+npx @doomerlabs/doomer@beta doctor --json
 ```
 
 After setup, open `/hooks` in each selected agent to review and trust Doomer.
@@ -33,7 +33,7 @@ Start a new session if the hooks have not loaded, then give the agent a small
 coding task. Doomer reviews it automatically; a completed review confirms
 activation. Installation alone does not prove that hooks are running.
 
-Use `npx @doomerlabs/doomer doctor` for a readable diagnosis. Structured output
+Use `npx @doomerlabs/doomer@beta doctor` for a readable diagnosis. Structured output
 includes repair actions in `issues`, plus `uploadApproved` and `activation`.
 Missing upload approval is reported separately from installed configuration;
 declining it keeps automatic uploads off. Follow the reported command for
@@ -590,7 +590,7 @@ other programs.
 
 ### Installation and permission readiness
 
-For the new Node-managed workflow, run `npx @doomerlabs/doomer doctor --json`.
+For the new Node-managed workflow, run `npx @doomerlabs/doomer@beta doctor --json`.
 It reads installation and permission state without granting access. Hooks require
 explicit upload approval and native agent trust. The old `preflight` command is
 retained only for legacy `doomer-review` installations.
@@ -619,7 +619,7 @@ upload fails, and `--output` refuses to overwrite an existing file.
 
 ### Reset legacy onboarding
 
-For Node-managed installations use `npx @doomerlabs/doomer uninstall` or `revoke`.
+For Node-managed installations use `npx @doomerlabs/doomer@beta uninstall` or `revoke`.
 The following reset command is for older managed installations only.
 
 Run `doomer onboard reset --dry-run` to discover installed integrations and preview
