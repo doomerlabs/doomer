@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -167,8 +168,8 @@ func newForegroundWatchCommand() *cobra.Command {
 		if !filepath.IsAbs(config.Directory) || !filepath.IsAbs(config.ManagerHome) || config.ID == "" {
 			return fmt.Errorf("invalid watch configuration")
 		}
-		probeResult := func(code string) error {
-			return json.NewEncoder(c.OutOrStdout()).Encode(doctor.SessionCheck(code))
+		probeResult := func(code string, targets ...string) error {
+			return json.NewEncoder(c.OutOrStdout()).Encode(watchStartupProbe{SessionResult: doctor.SessionCheck(code), Targets: targets})
 		}
 		var state agentHookState
 		if err := watching.Read(filepath.Join(config.ManagerHome, "state.json"), &state); err != nil {
@@ -196,14 +197,7 @@ func newForegroundWatchCommand() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		scope := ""
-		if config.ProbeOnly {
-			scope, err = livewatch.Root(c.Context(), config.Directory)
-			if err != nil {
-				return probeResult("checkout_unavailable")
-			}
-		}
-		if _, err := agentHookConsent(state, config.API, config.Agent, scope); err != nil {
+		if _, err := agentHookConsent(state, config.API, config.Agent, ""); err != nil {
 			if config.ProbeOnly {
 				return probeResult("upload_approval_missing")
 			}
@@ -229,15 +223,16 @@ func newForegroundWatchCommand() *cobra.Command {
 			return err == nil && (path == "" || watching.Allowed(consent, path))
 		}
 		if config.ProbeOnly {
-			if !allowed(c.Context(), scope) {
-				return probeResult("upload_approval_missing")
-			}
 			ctx, cancel := context.WithTimeout(c.Context(), 20*time.Second)
 			defer cancel()
-			if err := livewatch.CheckStartup(ctx, config.Config, scope, allowed); err != nil {
+			targets, err := livewatch.CheckStartup(ctx, config.Config, allowed)
+			if err != nil {
+				if errors.Is(err, livewatch.ErrNoApprovedWatchTargets) {
+					return probeResult("upload_approval_missing")
+				}
 				return probeResult("watcher_startup_unverified")
 			}
-			return probeResult("watcher_ready")
+			return probeResult("watcher_ready", targets...)
 		}
 		if !allowed(c.Context(), "") {
 			return fmt.Errorf("upload approval is required; run npx @doomerlabs/doomer onboard")

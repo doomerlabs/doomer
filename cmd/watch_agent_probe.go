@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"time"
@@ -15,23 +16,30 @@ import (
 	"github.com/spf13/cobra"
 )
 
+type watchStartupProbe struct {
+	doctor.SessionResult
+	Targets []string `json:"targets,omitempty"`
+}
+
 func runAgentSessionProbe(c *cobra.Command, home, agent, directory, session string) map[string]any {
 	ctx, cancel := context.WithTimeout(c.Context(), 25*time.Second)
 	defer cancel()
 	result := doctor.SessionCheck("checkout_unavailable")
-	var checkout string
-	if directory, err := filepath.EvalSymlinks(directory); err == nil && filepath.IsAbs(directory) {
-		if path, err := livewatch.Root(ctx, directory); err == nil {
-			checkout = path
-			result = probeWatchStartup(ctx, c, home, agent, directory)
+	directory, err := filepath.EvalSymlinks(directory)
+	if err == nil && filepath.IsAbs(directory) {
+		if info, err := os.Stat(directory); err == nil && info.IsDir() {
+			probe := probeWatchStartup(ctx, c, home, agent, directory)
+			result = probe.SessionResult
+			if agent == "codex" && result.Code == "watcher_ready" {
+				for _, target := range probe.Targets {
+					recordCodexDoctorReceipt(ctx, home, target, hookIdentity{Session: session}, false, true)
+				}
+			}
 		}
 	}
-	if agent == "codex" && result.Code == "watcher_ready" {
-		recordCodexDoctorReceipt(ctx, home, checkout, hookIdentity{Session: session}, false, true)
-	}
 	details := result.String() + "\nRetry with the same prompt after making a fix."
-	if checkout != "" {
-		details += "\nCheckout: " + watching.Quote(doctor.RedactDescription(checkout))
+	if result.Code != "checkout_unavailable" {
+		details += "\nWorkspace: " + watching.Quote(doctor.RedactDescription(directory))
 	}
 	return map[string]any{
 		"systemMessage": result.Label,
@@ -42,8 +50,8 @@ func runAgentSessionProbe(c *cobra.Command, home, agent, directory, session stri
 	}
 }
 
-func probeWatchStartup(ctx context.Context, c *cobra.Command, home, agent, directory string) doctor.SessionResult {
-	result := doctor.SessionCheck("")
+func probeWatchStartup(ctx context.Context, c *cobra.Command, home, agent, directory string) watchStartupProbe {
+	result := watchStartupProbe{SessionResult: doctor.SessionCheck("")}
 	exe, err := turnExecutable()
 	if err != nil {
 		return result
@@ -60,11 +68,10 @@ func probeWatchStartup(ctx context.Context, c *cobra.Command, home, agent, direc
 	child.Stdin = bytes.NewReader(data)
 	output, err := child.Output()
 	if err == nil {
-		var receipt struct {
-			Code string `json:"code"`
-		}
-		if json.Unmarshal(output, &receipt) == nil {
-			return doctor.SessionCheck(receipt.Code)
+		var probe watchStartupProbe
+		if json.Unmarshal(output, &probe) == nil {
+			probe.SessionResult = doctor.SessionCheck(probe.Code)
+			return probe
 		}
 	}
 	return result

@@ -107,23 +107,43 @@ func Serve(ctx context.Context, cfg Config, client Client, allowed func(context.
 	return serve(ctx, listener, hookListener, cfg, client, allowed)
 }
 
+// ErrNoApprovedWatchTargets means discovery found no target with upload approval.
+var ErrNoApprovedWatchTargets = errors.New("no discovered watch target has upload approval")
+
 // CheckStartup opens the same local control socket and initializes the same
-// filesystem watcher as Serve. It closes both without handling review work.
-func CheckStartup(ctx context.Context, cfg Config, checkout string, allowed func(context.Context, string) bool) error {
+// filesystem watcher as Serve. It returns the targets with baselines and
+// closes the socket and watcher without handling review work.
+func CheckStartup(ctx context.Context, cfg Config, allowed func(context.Context, string) bool) ([]string, error) {
 	listener, err := listen(Key(rand.Text()))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer listener.Close()
-	w := &worker{directories: []string{cfg.Directory}, cfg: cfg, allowed: allowed, repos: map[string]*repository{}}
+	hasApprovedTarget := false
+	checkAllowed := func(ctx context.Context, path string) bool {
+		approved := allowed(ctx, path)
+		if path != "" && approved {
+			hasApprovedTarget = true
+		}
+		return approved
+	}
+	w := &worker{directories: []string{cfg.Directory}, cfg: cfg, allowed: checkAllowed, repos: map[string]*repository{}}
 	if err := w.initialize(ctx); err != nil {
-		return err
+		return nil, err
 	}
 	defer w.watcher.Close()
-	if w.repos[checkout] == nil {
-		return fmt.Errorf("watcher did not establish a baseline for this checkout")
+	if !hasApprovedTarget {
+		return nil, ErrNoApprovedWatchTargets
 	}
-	return nil
+	if len(w.repos) == 0 {
+		return nil, fmt.Errorf("watcher did not establish a baseline for an approved target")
+	}
+	targets := make([]string, 0, len(w.repos))
+	for path := range w.repos {
+		targets = append(targets, path)
+	}
+	sort.Strings(targets)
+	return targets, nil
 }
 
 func (w *worker) initialize(ctx context.Context) error {
