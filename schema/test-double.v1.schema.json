@@ -9,6 +9,8 @@
       "required": ["request", "responses"],
       "properties": {
         "upstream": { "type": "string", "pattern": "^https?://[^/?#@]+/?$" },
+        "origins": { "type": "array", "minItems": 1, "maxItems": 32, "uniqueItems": true, "items": { "type": "string", "pattern": "^https?://[^/?#@]+$" } },
+        "dynamic": { "type": "boolean" },
         "recordedAt": { "type": "string", "format": "date-time" },
         "request": { "$ref": "#/$defs/request" },
         "responses": { "$ref": "#/$defs/responses" },
@@ -53,9 +55,12 @@
     "request": {
       "type": "object",
       "required": ["method", "path"],
+      "not": { "required": ["form", "body"] },
       "properties": {
         "method": { "enum": ["GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"] },
         "path": { "type": "string", "pattern": "^/[^?#]*$" },
+        "form": { "type": "object", "minProperties": 1, "additionalProperties": { "type": "array", "minItems": 1, "items": { "type": "string" } } },
+        "bearer": { "type": "string", "pattern": "^[{]{2}([a-zA-Z_][a-zA-Z0-9_]{0,95}|consume[.][a-zA-Z_][a-zA-Z0-9_]{0,95})[}]{2}$" },
         "query": { "type": "string" },
         "ignoreQuery": { "type": "boolean" },
         "headers": { "$ref": "#/$defs/headers" },
@@ -73,6 +78,7 @@
           "status": { "type": "integer", "minimum": 200, "maximum": 599 },
           "headers": { "$ref": "#/$defs/headers" },
           "body": true,
+          "redirect": { "type": "string", "pattern": "^https?://" },
           "text": { "type": "string" },
           "delay": { "type": "string" },
           "disconnect": { "type": "boolean" }

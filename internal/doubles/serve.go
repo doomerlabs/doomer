@@ -10,6 +10,7 @@ import (
 	"math/rand"
 	"net"
 	"net/http"
+	"net/url"
 	"os/signal"
 	"strconv"
 	"strings"
@@ -49,8 +50,10 @@ type Service struct {
 	mu            sync.Mutex
 	faults        Faults
 	seed          int64
+	serial        uint64
 	rng           *rand.Rand
 	cursor        map[string]int
+	issued        map[string]issuedValue
 	logs          []string
 	logCount      uint64
 	out           io.Writer
@@ -65,7 +68,9 @@ func (s *Service) reset() {
 	if s.resetProvider != nil {
 		s.resetProvider()
 	}
+	s.serial = 0
 	s.cursor = map[string]int{}
+	s.issued = map[string]issuedValue{}
 	s.rng = rand.New(rand.NewSource(s.seed))
 	s.logs = nil
 }
@@ -78,50 +83,52 @@ func (s *Service) log(line string) {
 	s.logCount++
 }
 
-func (s *Service) match(req *http.Request, body []byte) (*Entry, error) {
-	query, err := queryKey(req.URL.RawQuery)
+func (s *Service) match(req *http.Request, body []byte, origin string) (*Entry, *bindings, error) {
+	query, err := url.ParseQuery(req.URL.RawQuery)
 	if err != nil {
-		return nil, err
+		return nil, nil, errors.New("invalid query")
 	}
+	_, staticErr := queryKey(req.URL.RawQuery)
 	var matched *Entry
-	for i := range s.entries {
-		r := s.entries[i].Request
-		if req.Method != r.Method || req.URL.EscapedPath() != r.Path {
+	var selected *bindings
+	for n := range s.entries {
+		e := &s.entries[n]
+		if len(e.Origins) > 0 && e.Upstream != origin {
 			continue
 		}
-		q, _ := queryKey(r.Query)
-		if !r.IgnoreQuery && q != query {
+		if !e.Dynamic && staticErr != nil {
 			continue
 		}
-		if len(r.Body) > 0 && (!json.Valid(body) || canonical(body) != canonical(r.Body)) {
-			continue
-		}
-		valid := true
-		for key, value := range r.Headers {
-			if req.Header.Get(key) != value {
-				valid = false
-				break
-			}
-		}
-		if !valid {
+		b, ok := s.matches(e, req, body, query)
+		if !ok {
 			continue
 		}
 		if matched != nil {
-			return nil, fmt.Errorf("ambiguous recordings: %s and %s", matched.ID, s.entries[i].ID)
+			return nil, nil, fmt.Errorf("ambiguous recordings: %s and %s", matched.ID, e.ID)
 		}
-		matched = &s.entries[i]
+		matched, selected = e, b
 	}
 	if matched == nil {
-		return nil, errors.New("no recording matches method, path, query, headers and body")
+		return nil, nil, errors.New("no recording matches origin, method, path, parameters, headers and body")
 	}
-	return matched, nil
+	return matched, selected, nil
 }
 
 // All sequence advancement and fault decisions happen under one lock. Network
 // delays and response delivery never block other requests or the control API.
-func (s *Service) next(e *Entry, method string) (Response, time.Duration, Faults) {
+func (s *Service) next(req *http.Request, body []byte, origin string, port int) (Response, time.Duration, Faults, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	e := &s.entries[0]
+	var b *bindings
+	if s.provider == nil {
+		var err error
+		e, b, err = s.match(req, body, origin)
+		if err != nil {
+			s.log("MISS " + req.Method + " " + err.Error())
+			return Response{}, 0, Faults{}, err
+		}
+	}
 	f := s.faults
 	wait := f.Latency
 	if f.Jitter > 0 {
@@ -141,10 +148,15 @@ func (s *Service) next(e *Entry, method string) (Response, time.Duration, Faults
 		if e.Override != nil {
 			responses = e.Override.Responses
 		}
-		idx := s.cursor[e.ID]
-		resp = responses[idx]
+		key := e.ID + ":" + b.scope
+		idx := s.cursor[key]
+		var err error
+		resp, err = s.render(e, b, responses[idx], port)
+		if err != nil {
+			return Response{}, 0, Faults{}, err
+		}
 		if idx+1 < len(responses) {
-			s.cursor[e.ID]++
+			s.cursor[key]++
 		}
 	}
 	delay, _ := time.ParseDuration(resp.Delay)
@@ -155,8 +167,8 @@ func (s *Service) next(e *Entry, method string) (Response, time.Duration, Faults
 	if resp.Status == 0 && !resp.Disconnect {
 		status = "provider"
 	}
-	s.log(e.ID + " " + method + " " + status)
-	return resp, wait + delay, f
+	s.log(e.ID + " " + req.Method + " " + status)
+	return resp, wait + delay, f, nil
 }
 
 func pause(ctx context.Context, d time.Duration) bool {
@@ -171,28 +183,23 @@ func pause(ctx context.Context, d time.Duration) bool {
 	}
 }
 func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if s.provider != nil {
-		s.respond(w, r, &s.entries[0])
-		return
+	s.serve(w, r, s.entries[0].Upstream, 4101)
+}
+func (s *Service) serve(w http.ResponseWriter, r *http.Request, origin string, port int) {
+	var body []byte
+	if s.provider == nil {
+		var err error
+		body, err = readBody(r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), 413)
+			return
+		}
 	}
-	body, err := readBody(r.Body)
+	response, delay, faults, err := s.next(r, body, origin, port)
 	if err != nil {
-		http.Error(w, err.Error(), 413)
-		return
-	}
-	entry, err := s.match(r, body)
-	if err != nil {
-		s.mu.Lock()
-		s.log("MISS " + r.Method + " " + err.Error())
-		s.mu.Unlock()
 		http.Error(w, err.Error(), http.StatusNotFound)
 		return
 	}
-	s.respond(w, r, entry)
-}
-
-func (s *Service) respond(w http.ResponseWriter, r *http.Request, entry *Entry) {
-	response, delay, faults := s.next(entry, r.Method)
 	if !pause(r.Context(), delay) {
 		return
 	}
@@ -209,6 +216,9 @@ func (s *Service) respond(w http.ResponseWriter, r *http.Request, entry *Entry) 
 	}
 	for key, value := range response.Headers {
 		w.Header().Set(key, value)
+	}
+	if response.Redirect != "" {
+		w.Header().Set("Location", response.Redirect)
 	}
 	data := []byte(response.Body)
 	if response.Text != nil {

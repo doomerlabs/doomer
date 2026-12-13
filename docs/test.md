@@ -16,9 +16,53 @@ In another terminal, send a request through the proxy.
 curl -i http://127.0.0.1:4101/repos/golang/go/languages
 ```
 
-The proxy forwards traffic to the live origin. Each completed capture writes a file under `.doomer/doubles/github/recordings/`. Stop with Ctrl+C and inspect the files before committing or uploading them. Use `--append` to add interactions for the same origin. By default the recorder accepts GET and HEAD. Use `--allow-writes` only with a disposable upstream where you intend to make real changes.
+The proxy forwards traffic to the live origin. Each completed capture writes a file under `.doomer/doubles/github/recordings/`. Stop with Ctrl+C and inspect the files before committing or uploading them. Use `--append` to add interactions with the same ordered origins and learning mode. By default the recorder accepts GET and HEAD. Use `--allow-writes` only with a disposable upstream where you intend to make real changes.
 
-Use synthetic data. The recorder persists selected headers, paths, query strings, JSON requests and JSON or text responses. It forwards Authorization and X-API-Key to the configured upstream, excludes them from the recording, omits cookies, and rejects common sensitive query parameters and JSON keys. Secrets inside arbitrary strings, paths or unrecognized fields can still appear. Each request or response body is limited to 4 MiB.
+Use synthetic data. The recorder persists selected headers, paths, query strings, JSON or URL-encoded form requests and JSON or text responses. It forwards Authorization and X-API-Key to the configured upstream, excludes them from the recording, omits cookies, and rejects common sensitive query parameters and JSON keys. Secrets inside arbitrary strings, paths or unrecognized fields can still appear. Each request or response body is limited to 4 MiB.
+
+## Learn relationships across requests
+
+Use a disposable API and synthetic data. Point your application at the printed local URL for each upstream. The recorder forwards real requests, including writes when explicitly enabled. It does not intercept browser traffic automatically.
+
+```sh
+doomer test record orders --learn --allow-writes \
+  --upstream http://127.0.0.1:9001 \
+  --upstream http://127.0.0.1:9002
+```
+
+Suppose the first service creates a job and the second polls it. Send the create request to port 4101, then poll the returned ID on port 4102. Stop the recorder with Ctrl+C and inspect `.doomer/doubles/orders/recordings/`. Both files contain the same ordered `origins` and identify their own `upstream`. Each origin has its own port, even for identical paths. Run `doomer test validate orders`, then `doomer test serve orders` and repeat the calls with both upstreams stopped. Use the ID returned by replay.
+
+The recorder writes ordinary v1 interactions with `dynamic: true`. Here are excerpts from the two files with the variable name shortened for clarity.
+
+```yaml
+request:
+  method: POST
+  path: /jobs
+  form: {label: ["{{capture.label}}"]}
+responses:
+  - status: 201
+    body: {id: "{{generate.job_id}}", label: "{{label}}"}
+```
+
+```yaml
+request:
+  method: GET
+  path: /jobs/{{job_id}}
+responses:
+  - status: 200
+    body: {id: "{{job_id}}", status: pending}
+  - status: 200
+    body: {id: "{{job_id}}", status: complete}
+```
+
+- `{{capture.name}}` binds a nonempty input string for this exchange. The recorder recognizes state, nonce and request correlation fields, and input strings of at least four characters echoed by the response.
+- `{{generate.name}}` creates a synthetic string. Doomer recognizes common string IDs, cursors and sensitive outputs. Use `--generate ticket` to include a custom response field. Subsequent requests during the same recording process can refer to values already observed.
+- `{{name}}` references a capture or generated value. Polling a generated ID has a separate response cursor. `{{consume.name}}` requires a previously issued value and invalidates it after matching, as with a one-use code.
+- `{{secret}}` matches a nonempty sensitive input without storing its value. A bearer issued by the double must match the generated token. Use dummy credentials. Inspect every file for unrecognized private data, especially paths, free text and returned profile fields.
+
+Templates occupy whole string values in JSON, form fields, query parameters, bearer tokens or individual request path segments. Form values are arrays, preserving repeated fields. Redirects store a `redirect` URL with query parameters. Relative and configured destinations resolve to the corresponding local ports. An HTTP loopback callback retains its recorded address. Other destinations and URL fragments are rejected. Cookie sessions, arbitrary HTML login screens, signed ID tokens and embedded string expressions are outside this format.
+
+Learning uses local rules. Review the inferred relationships before committing. Use `--seed` to reproduce generated values and fault decisions for the same request order. Reset clears issued values and cursors. Dynamic recordings require a new capture for drift checks. Verify and refresh refuse to send templates upstream.
 
 ## Replay locally or in CI
 
@@ -27,7 +71,7 @@ doomer test validate github
 doomer test serve github --seed 42
 ```
 
-Repeat the curl command with the upstream offline. Matching uses method, escaped path, parsed query, declared headers and JSON body. An unexpected request gets a local 404. Each interaction advances independently through its responses and repeats the last one. Start several doubles with `doomer test serve github google-login`. They use consecutive ports starting at 4101 in argument order.
+Repeat the curl command with the upstream offline. Matching uses method, escaped path, parsed query, declared headers and JSON body. An unexpected request gets a local 404. Each interaction advances independently through its responses and repeats the last one. Start several doubles with `doomer test serve github google-login`. Doubles use consecutive ports starting at 4101 in argument order, one per origin.
 
 Use `--port` and `--control-port` for separate parallel workers. The control API listens on loopback. Wait for `http://127.0.0.1:4100/ready` before starting the application. Run the same command in a separate shell, a container with the CLI and fixtures mounted, or a CI background step. In a container, use `--host 0.0.0.0` for replay and expose only the required test ports to your test network.
 

@@ -6,12 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"mime"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -82,11 +84,28 @@ func readBody(r io.Reader) ([]byte, error) {
 }
 
 func snapshot(resp *http.Response, body []byte) (Response, error) {
+	result, err := readSnapshot(resp, body)
+	if err != nil {
+		return result, err
+	}
+	return result, safeFields(result.Headers, result.Body)
+}
+
+func readSnapshot(resp *http.Response, body []byte) (Response, error) {
 	result := Response{Status: resp.StatusCode, Headers: map[string]string{}}
 	for _, key := range []string{"Content-Type", "Cache-Control", "ETag", "Last-Modified", "Date", "Retry-After", "X-RateLimit-Limit", "X-RateLimit-Remaining", "X-RateLimit-Reset"} {
 		if v := resp.Header.Get(key); v != "" {
 			result.Headers[http.CanonicalHeaderKey(key)] = v
 		}
+	}
+	if location := resp.Header.Get("Location"); location != "" && resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		target, err := redirectURL(resp.Request.URL, location)
+		if err != nil {
+			return result, err
+		}
+		result.Redirect = target.String()
+		// Redirect HTML commonly repeats the full URL including private parameters.
+		return result, nil
 	}
 	if len(body) > 0 {
 		media, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
@@ -106,25 +125,55 @@ func snapshot(resp *http.Response, body []byte) (Response, error) {
 }
 
 type Recorder struct {
-	upstream, dir string
-	writes        bool
-	out           io.Writer
-	mu            sync.Mutex
-	byKey         map[string]*Entry
-	files         Files
-	failed        bool
+	dir      string
+	origins  origins
+	dynamic  bool
+	generate map[string]bool
+	issued   fingerprints
+	writes   bool
+	out      io.Writer
+	mu       sync.Mutex
+	byKey    map[string]*Entry
+	files    Files
+	failed   bool
 }
 
 func NewRecorder(dir, origin string, appendMode, writes bool, out io.Writer) (*Recorder, error) {
-	if err := Origin(origin); err != nil {
+	return NewHTTPRecorder(dir, RecorderOptions{Upstreams: []string{origin}, Append: appendMode, AllowWrites: writes}, out)
+}
+
+type RecorderOptions struct {
+	Upstreams                  []string
+	Append, AllowWrites, Learn bool
+	Generate                   []string
+}
+
+func NewHTTPRecorder(dir string, opts RecorderOptions, out io.Writer) (*Recorder, error) {
+	var routes origins
+	for _, raw := range opts.Upstreams {
+		if err := Origin(raw); err != nil {
+			return nil, err
+		}
+		routes = append(routes, strings.TrimRight(raw, "/"))
+	}
+	if len(routes) == 0 {
+		return nil, errors.New("at least one upstream required")
+	}
+	if err := routes.validate(); err != nil {
 		return nil, err
 	}
-	r := &Recorder{dir: dir, upstream: strings.TrimRight(origin, "/"), writes: writes, out: out, byKey: map[string]*Entry{}, files: Files{}}
+	r := &Recorder{dir: dir, origins: routes, dynamic: opts.Learn, issued: fingerprints{}, generate: map[string]bool{}, writes: opts.AllowWrites, out: out, byKey: map[string]*Entry{}, files: Files{}}
+	for _, k := range opts.Generate {
+		if !opts.Learn || k == "" {
+			return nil, errors.New("--generate requires --learn and a nonempty field name")
+		}
+		r.generate[k] = true
+	}
 	if err := os.MkdirAll(filepath.Dir(dir), 0700); err != nil {
 		return nil, err
 	}
 	if err := os.Mkdir(dir, 0700); err != nil {
-		if !os.IsExist(err) || !appendMode {
+		if !os.IsExist(err) || !opts.Append {
 			return nil, fmt.Errorf("cannot create double (use --append for existing recordings): %w", err)
 		}
 		files, err := readDir(dir)
@@ -140,10 +189,10 @@ func NewRecorder(dir, origin string, appendMode, writes bool, out io.Writer) (*R
 		}
 		r.files = files
 		for _, e := range entries {
-			if e.Upstream != r.upstream {
-				return nil, errors.New("upstream differs from saved recordings")
+			if !slices.Equal(e.routes(), r.origins) || e.Dynamic != opts.Learn {
+				return nil, errors.New("upstream order or learning mode differs from saved recordings")
 			}
-			r.byKey[e.Request.key()] = &e
+			r.byKey[e.key()] = &e
 		}
 	} else if err := os.Mkdir(filepath.Join(dir, "recordings"), 0700); err != nil {
 		return nil, err
@@ -151,12 +200,31 @@ func NewRecorder(dir, origin string, appendMode, writes bool, out io.Writer) (*R
 	return r, nil
 }
 
-func (r *Recorder) persist(req Request, res Response) (string, error) {
-	key := req.key()
-	id := strings.ToLower(req.Method) + "-" + key[:16]
-	entry := Entry{ID: id, File: "recordings/" + id + ".json", Interaction: Interaction{
-		Version: Version, Upstream: r.upstream, RecordedAt: time.Now().UTC().Format(time.RFC3339), Request: req,
-	}}
+func (r *Recorder) capture(origin string, req Request, res Response, secrets []string) (string, error) {
+	i := Interaction{Version: Version, Upstream: origin, RecordedAt: time.Now().UTC().Format(time.RFC3339), Request: req, Responses: []Response{res}, Dynamic: r.dynamic}
+	if len(r.origins) > 1 {
+		i.Origins = r.origins
+	}
+	var issued fingerprints
+	if r.dynamic {
+		var err error
+		i, issued, err = r.learn(i, secrets)
+		if err != nil {
+			return "", err
+		}
+	}
+	id, err := r.persist(i)
+	if err == nil {
+		maps.Copy(r.issued, issued)
+	}
+	return id, err
+}
+
+func (r *Recorder) persist(i Interaction) (string, error) {
+	key := i.key()
+	id := strings.ToLower(i.Request.Method) + "-" + key[:16]
+	entry := Entry{ID: id, File: "recordings/" + id + ".json", Interaction: i}
+	res := i.Responses[0]
 	var original *string
 	if prev := r.byKey[key]; prev != nil {
 		entry = *prev
@@ -167,7 +235,9 @@ func (r *Recorder) persist(req Request, res Response) (string, error) {
 			return prev.ID, nil
 		}
 	}
-	entry.Responses = append(entry.Responses, res)
+	if original != nil {
+		entry.Responses = append(slices.Clone(entry.Responses), res)
+	}
 	data, err := encode(entry.Interaction)
 	if err != nil {
 		return "", err
@@ -193,6 +263,9 @@ func (r *Recorder) persist(req Request, res Response) (string, error) {
 }
 
 func (r *Recorder) ServeHTTP(w http.ResponseWriter, in *http.Request) {
+	r.record(w, in, r.origins[0], 4101)
+}
+func (r *Recorder) record(w http.ResponseWriter, in *http.Request, origin string, port int) {
 	fail := func(status int, reason string) {
 		r.mu.Lock()
 		r.failed = true
@@ -209,7 +282,11 @@ func (r *Recorder) ServeHTTP(w http.ResponseWriter, in *http.Request) {
 		fail(400, "expected a local request path")
 		return
 	}
-	if _, err := queryKey(captured.Query); err != nil {
+	if _, err := url.ParseQuery(captured.Query); err != nil {
+		fail(400, "invalid query")
+		return
+	}
+	if _, err := queryKey(captured.Query); !r.dynamic && err != nil {
 		fail(400, err.Error())
 		return
 	}
@@ -219,13 +296,35 @@ func (r *Recorder) ServeHTTP(w http.ResponseWriter, in *http.Request) {
 		return
 	}
 	if len(data) > 0 {
-		if !json.Valid(data) || safeFields(nil, data) != nil {
-			fail(400, "expected a JSON request without sensitive fields")
+		media, _, _ := mime.ParseMediaType(in.Header.Get("Content-Type"))
+		if media == "application/x-www-form-urlencoded" {
+			captured.Form, err = parseForm(data)
+			if err != nil {
+				fail(400, err.Error())
+				return
+			}
+			if _, err := queryKey(string(data)); !r.dynamic && err != nil {
+				fail(400, "sensitive form refused")
+				return
+			}
+		} else {
+			if !json.Valid(data) || (!r.dynamic && safeFields(nil, data) != nil) {
+				fail(400, "expected JSON or URL-encoded form without sensitive fields")
+				return
+			}
+			captured.Body = data
+		}
+	}
+	auth := in.Header.Get("Authorization")
+	scheme, credential, _ := strings.Cut(auth, " ")
+	if r.dynamic && strings.EqualFold(scheme, "Bearer") {
+		if credential == "" {
+			fail(400, "empty bearer credential")
 			return
 		}
-		captured.Body = data
+		captured.Bearer = credential
 	}
-	req, err := http.NewRequestWithContext(in.Context(), in.Method, r.upstream+in.URL.RequestURI(), bytes.NewReader(data))
+	req, err := http.NewRequestWithContext(in.Context(), in.Method, origin+in.URL.RequestURI(), bytes.NewReader(data))
 	if err != nil {
 		fail(400, "invalid request")
 		return
@@ -237,6 +336,9 @@ func (r *Recorder) ServeHTTP(w http.ResponseWriter, in *http.Request) {
 		}
 	}
 	for _, key := range []string{"Accept", "Content-Type", "X-GitHub-Api-Version"} {
+		if key == "Content-Type" && len(data) == 0 {
+			continue
+		}
 		if v := req.Header.Get(key); v != "" {
 			if captured.Headers == nil {
 				captured.Headers = map[string]string{}
@@ -255,13 +357,21 @@ func (r *Recorder) ServeHTTP(w http.ResponseWriter, in *http.Request) {
 		fail(502, err.Error())
 		return
 	}
-	result, err := snapshot(resp, body)
+	result, err := readSnapshot(resp, body)
 	if err != nil {
 		fail(502, "cannot record response: "+err.Error())
 		return
 	}
+	if result.Redirect != "" {
+		local, err := r.origins.localRedirect(result.Redirect, port)
+		if err != nil {
+			fail(502, err.Error())
+			return
+		}
+		resp.Header.Set("Location", local)
+	}
 	r.mu.Lock()
-	id, err := r.persist(captured, result)
+	id, err := r.capture(origin, captured, result, []string{credential, in.Header.Get("X-Api-Key")})
 	if err == nil {
 		fmt.Fprintf(r.out, "%d %s %s\n", resp.StatusCode, in.Method, id)
 	}

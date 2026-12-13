@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -35,6 +36,8 @@ func CheckName(name string) error {
 
 type Request struct {
 	Method      string            `json:"method"`
+	Bearer      string            `json:"bearer,omitempty"`
+	Form        url.Values        `json:"form,omitempty"`
 	Path        string            `json:"path"`
 	Query       string            `json:"query,omitempty"`
 	IgnoreQuery bool              `json:"ignoreQuery,omitempty"`
@@ -43,6 +46,7 @@ type Request struct {
 }
 type Response struct {
 	Status     int               `json:"status"`
+	Redirect   string            `json:"redirect,omitempty"`
 	Headers    map[string]string `json:"headers,omitempty"`
 	Body       json.RawMessage   `json:"body,omitempty"`
 	Text       *string           `json:"text,omitempty"`
@@ -55,6 +59,8 @@ type Rules struct {
 }
 type Interaction struct {
 	Version     string     `json:"version"`
+	Dynamic     bool       `json:"dynamic,omitempty"`
+	Origins     origins    `json:"origins,omitempty"`
 	Kind        string     `json:"kind,omitempty"`
 	SizeMiB     int        `json:"sizeMiB,omitempty"`
 	Commits     int        `json:"commits,omitempty"`
@@ -125,7 +131,7 @@ func validateResponses(list []Response) error {
 				return errors.New("invalid delay")
 			}
 		}
-		if err := safeFields(r.Headers, r.Body); err != nil {
+		if err := safeFields(r.Headers, nil); err != nil {
 			return err
 		}
 	}
@@ -136,6 +142,9 @@ func (i Interaction) validate() error {
 		return fmt.Errorf("expected version %s", Version)
 	}
 	if i.Kind != "" {
+		if i.Dynamic || len(i.Origins) > 0 || i.Request.Form != nil || i.Request.Bearer != "" {
+			return errors.New("HTTP fields on provider")
+		}
 		return i.validateProvider()
 	}
 	if i.SizeMiB != 0 || i.Commits != 0 || i.RedirectURI != "" {
@@ -146,20 +155,37 @@ func (i Interaction) validate() error {
 			return err
 		}
 	}
+	if len(i.Origins) > 0 {
+		if err := i.Origins.validate(); err != nil {
+			return err
+		}
+		if !slices.Contains(i.Origins, i.Upstream) {
+			return errors.New("unknown upstream")
+		}
+	}
 	r := i.Request
+	if r.Form != nil && (r.Body != nil || len(r.Form) == 0) {
+		return errors.New("expected nonempty form without body")
+	}
+	if r.Bearer != "" && !i.Dynamic {
+		return errors.New("bearer requires dynamic matching")
+	}
 	if !strings.HasPrefix(r.Path, "/") || strings.ContainsAny(r.Path, "?#\r\n") || !validMethod(r.Method) {
 		return errors.New("invalid request path or method")
 	}
 	if _, err := url.ParseRequestURI(r.Path); err != nil {
 		return errors.New("invalid request path")
 	}
-	if _, err := queryKey(r.Query); err != nil {
+	if _, err := url.ParseQuery(r.Query); err != nil {
 		return err
 	}
 	if r.IgnoreQuery && r.Query != "" {
 		return errors.New("ignoreQuery conflicts with query")
 	}
-	if err := safeFields(r.Headers, r.Body); err != nil {
+	if err := safeFields(r.Headers, nil); err != nil {
+		return err
+	}
+	if err := i.validateTemplates(); err != nil {
 		return err
 	}
 	if i.Compare != nil {
@@ -268,7 +294,7 @@ func Parse(files Files) ([]Entry, error) {
 		if err := e.validate(); err != nil {
 			return nil, fmt.Errorf("%s: %w", file, err)
 		}
-		key = e.Request.key()
+		key = e.key()
 		if prev, exists := requests[key]; exists {
 			return nil, fmt.Errorf("%s and %s have the same request; combine responses in one file", file, prev)
 		}
@@ -280,28 +306,44 @@ func Parse(files Files) ([]Entry, error) {
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].ID < entries[j].ID })
 	for n := range entries {
+		if !slices.Equal(entries[n].Origins, entries[0].Origins) {
+			return nil, errors.New("inconsistent ordered origins in recordings")
+		}
 		if entries[n].Kind != "" && (len(entries) != 1 || len(overrides) != 0) {
 			return nil, errors.New("a generated double requires exactly one recipe and no overrides")
 		}
 		id := entries[n].ID
 		entries[n].Override = overrides[id]
+		if o := entries[n].Override; o != nil {
+			i := entries[n].Interaction
+			i.Responses = o.Responses
+			if err := i.validate(); err != nil {
+				return nil, fmt.Errorf("override %s: %w", id, err)
+			}
+		}
 		delete(overrides, id)
 	}
 	if len(overrides) > 0 {
 		return nil, errors.New("override without a recording")
 	}
+	if err := validateReferences(entries); err != nil {
+		return nil, err
+	}
 	return entries, nil
 }
 
 func encode(v any) ([]byte, error) {
-	b, err := json.MarshalIndent(v, "", "  ")
-	if err != nil {
+	var buf bytes.Buffer
+	encoder := json.NewEncoder(&buf)
+	encoder.SetEscapeHTML(false)
+	encoder.SetIndent("", "  ")
+	if err := encoder.Encode(v); err != nil {
 		return nil, err
 	}
-	if len(b)+1 > MaxFile {
+	if buf.Len() > MaxFile {
 		return nil, errors.New("recording too large")
 	}
-	return append(b, '\n'), nil
+	return buf.Bytes(), nil
 }
 
 func save(path string, data []byte, original *string) error {
@@ -360,13 +402,22 @@ func Install(dir string, files Files) error {
 	return os.Rename(tmp, dir)
 }
 
-func (r Request) key() string {
-	query, _ := queryKey(r.Query)
+func (i Interaction) key() string {
+	r := i.Request
+	values, _ := url.ParseQuery(r.Query)
+	query := values.Encode()
 	headers := map[string]string{}
 	for k, v := range r.Headers {
 		headers[http.CanonicalHeaderKey(k)] = v
 	}
-	data, _ := json.Marshal([]any{r.Method, r.Path, query, r.IgnoreQuery, headers, canonical(r.Body)})
+	parts := []any{r.Method, r.Path, query, r.IgnoreQuery, headers, canonical(r.Body)}
+	if len(i.Origins) > 0 {
+		parts = append(parts, i.Upstream)
+	}
+	if r.Form != nil || r.Bearer != "" {
+		parts = append(parts, r.Form, r.Bearer)
+	}
+	data, _ := json.Marshal(parts)
 	return fmt.Sprintf("%x", sha256.Sum256(data))
 }
 func canonical(body json.RawMessage) string {

@@ -128,6 +128,9 @@ func compare(before, after Response, rules *Rules) (Response, []string) {
 		rules = &Rules{}
 	}
 	diff := []string{}
+	if before.Redirect != after.Redirect {
+		diff = append(diff, "redirect")
+	}
 	if before.Status != after.Status {
 		diff = append(diff, fmt.Sprintf("status %d -> %d", before.Status, after.Status))
 	}
@@ -184,6 +187,9 @@ type VerifyOptions struct {
 
 func (o VerifyOptions) fetch(ctx context.Context, e Entry) (Response, error) {
 	r := e.Request
+	if e.Dynamic {
+		return Response{}, errors.New("dynamic interactions require a fresh recording; refusing to send templates upstream")
+	}
 	if e.Upstream == "" || strings.TrimSuffix(e.Upstream, "/") != strings.TrimSuffix(o.Upstream, "/") {
 		return Response{}, errors.New("specify --upstream matching this recording's origin")
 	}
@@ -197,12 +203,19 @@ func (o VerifyOptions) fetch(ctx context.Context, e Entry) (Response, error) {
 	if r.Query != "" {
 		target += "?" + r.Query
 	}
-	req, err := http.NewRequestWithContext(ctx, r.Method, target, bytes.NewReader(r.Body))
+	body := []byte(r.Body)
+	if r.Form != nil {
+		body = []byte(r.Form.Encode())
+	}
+	req, err := http.NewRequestWithContext(ctx, r.Method, target, bytes.NewReader(body))
 	if err != nil {
 		return Response{}, err
 	}
 	for k, v := range r.Headers {
 		req.Header.Set(k, v)
+	}
+	if r.Form != nil && req.Header.Get("Content-Type") == "" {
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	}
 	if o.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+o.Token)

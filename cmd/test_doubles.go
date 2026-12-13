@@ -62,27 +62,28 @@ func newTestCommand(app *application.App, api, profile *string) *cobra.Command {
 }
 
 func testRecord(root *string) *cobra.Command {
-	var origin string
-	var appendMode, writes bool
+	var opts doubles.RecorderOptions
 	var port int
 	c := &cobra.Command{Use: "record NAME", Short: "Run a local recording proxy until interrupted", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		if err := doubles.CheckName(args[0]); err != nil {
 			return err
 		}
 		out := cmd.OutOrStdout()
-		rec, err := doubles.NewRecorder(filepath.Join(*root, args[0]), origin, appendMode, writes, out)
+		rec, err := doubles.NewHTTPRecorder(filepath.Join(*root, args[0]), opts, out)
 		if err != nil {
 			return err
 		}
-		fmt.Fprintln(out, "Recording live traffic to", origin, "— review saved data before sharing.")
-		err = doubles.Run(cmd.Context(), []doubles.Endpoint{{Name: args[0], Address: net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), Handler: rec}}, out)
+		fmt.Fprintln(out, "Recording live traffic. Use synthetic data and inspect saved files before sharing.")
+		err = doubles.Run(cmd.Context(), rec.Endpoints(args[0], port), out)
 		return errors.Join(err, rec.Result())
 	}}
-	c.Flags().StringVar(&origin, "upstream", "", "Live HTTP(S) origin")
+	c.Flags().StringArrayVar(&opts.Upstreams, "upstream", nil, "Live HTTP(S) origin; repeat for consecutive ports")
+	c.Flags().StringArrayVar(&opts.Generate, "generate", nil, "Also generate values for this response field with --learn (repeatable)")
+	c.Flags().BoolVar(&opts.Learn, "learn", false, "Learn variable relationships and substitute sensitive fields in synthetic traffic")
 	_ = c.MarkFlagRequired("upstream")
 	c.Flags().IntVar(&port, "port", 4101, "Loopback recording port")
-	c.Flags().BoolVar(&appendMode, "append", false, "Add to the existing recording")
-	c.Flags().BoolVar(&writes, "allow-writes", false, "Forward modifying requests to the live upstream")
+	c.Flags().BoolVar(&opts.Append, "append", false, "Add to the existing recording")
+	c.Flags().BoolVar(&opts.AllowWrites, "allow-writes", false, "Forward modifying requests to the live upstream")
 	return c
 }
 
@@ -152,7 +153,7 @@ func testServe(root *string, control *int) *cobra.Command {
 	c := &cobra.Command{Use: "serve NAME [NAME...]", Short: "Replay local doubles on consecutive ports", Args: cobra.MinimumNArgs(1)}
 	host := c.Flags().String("host", "127.0.0.1", "Replay listen address")
 	port := c.Flags().Int("port", 4101, "First replay port")
-	seed := c.Flags().Int64("seed", time.Now().UnixNano(), "Seed for reproducible fault decisions")
+	seed := c.Flags().Int64("seed", time.Now().UnixNano(), "Seed for reproducible fault decisions and generated values")
 	faults := faultFlags(c)
 	c.RunE = func(cmd *cobra.Command, args []string) error {
 		if err := faults.Validate(); err != nil {
@@ -178,7 +179,7 @@ func testServe(root *string, control *int) *cobra.Command {
 			}
 			defer cleanup()
 			services[name] = s
-			endpoints = append(endpoints, doubles.Endpoint{Name: name, Address: net.JoinHostPort(*host, strconv.Itoa(*port+n)), Handler: s})
+			endpoints = append(endpoints, s.Endpoints(*host, *port+len(endpoints))...)
 		}
 		endpoints = append(endpoints, doubles.Endpoint{Name: "control", Address: net.JoinHostPort("127.0.0.1", strconv.Itoa(*control)), Handler: doubles.Control(services)})
 		fmt.Fprintln(cmd.OutOrStdout(), "Seed", *seed)
