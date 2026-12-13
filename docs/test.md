@@ -20,6 +20,16 @@ The proxy forwards traffic to the live origin. Each completed capture writes a f
 
 Use synthetic data. The recorder persists selected headers, paths, query strings, JSON or URL-encoded form requests and JSON or text responses. It forwards Authorization and X-API-Key to the configured upstream, excludes them from the recording, omits cookies, and rejects common sensitive query parameters and JSON keys. Secrets inside arbitrary strings, paths or unrecognized fields can still appear. Each request or response body is limited to 4 MiB.
 
+## Record a single operation from an instrumented app
+
+```sh
+doomer test record login --observe
+```
+
+Run this from the same working directory as a development app that supports observations. Perform the operation once. The CLI learns the relationships, writes the complete batch and exits. Choose a new name for each capture. This mode requires Unix domain sockets.
+
+The app sends one JSON array of up to 128 completed exchanges to `POST /observations` on the private `.doomer/record.sock` socket. Each item contains `upstream`, `request` and a single `response`. Sanitize the data inside the app before sending it. Use consistent test values for related fields. The CLI assigns ports in first-seen origin order and never forwards these requests. Applications without instrumentation can use the recording proxy.
+
 ## Learn relationships across requests
 
 Use a disposable API and synthetic data. Point your application at the printed local URL for each upstream. The recorder forwards real requests, including writes when explicitly enabled. It does not intercept browser traffic automatically.

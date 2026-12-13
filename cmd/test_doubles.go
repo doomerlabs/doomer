@@ -63,13 +63,21 @@ func newTestCommand(app *application.App, api, profile *string) *cobra.Command {
 
 func testRecord(root *string) *cobra.Command {
 	var opts doubles.RecorderOptions
+	var observe bool
 	var port int
-	c := &cobra.Command{Use: "record NAME", Short: "Run a local recording proxy until interrupted", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+	c := &cobra.Command{Use: "record NAME", Short: "Record HTTP traffic through a proxy or observe a local app", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		if err := doubles.CheckName(args[0]); err != nil {
 			return err
 		}
 		out := cmd.OutOrStdout()
-		rec, err := doubles.NewHTTPRecorder(filepath.Join(*root, args[0]), opts, out)
+		dir := filepath.Join(*root, args[0])
+		if observe {
+			if len(opts.Upstreams) != 0 || opts.Append || opts.AllowWrites || len(opts.Generate) != 0 || cmd.Flags().Changed("port") {
+				return errors.New("--observe receives one sanitized batch and cannot be combined with proxy options")
+			}
+			return doubles.Observe(cmd.Context(), dir, out)
+		}
+		rec, err := doubles.NewHTTPRecorder(dir, opts, out)
 		if err != nil {
 			return err
 		}
@@ -80,7 +88,8 @@ func testRecord(root *string) *cobra.Command {
 	c.Flags().StringArrayVar(&opts.Upstreams, "upstream", nil, "Live HTTP(S) origin; repeat for consecutive ports")
 	c.Flags().StringArrayVar(&opts.Generate, "generate", nil, "Also generate values for this response field with --learn (repeatable)")
 	c.Flags().BoolVar(&opts.Learn, "learn", false, "Learn variable relationships and substitute sensitive fields in synthetic traffic")
-	_ = c.MarkFlagRequired("upstream")
+	c.Flags().BoolVar(&observe, "observe", false, "Learn one sanitized batch from an instrumented app in this checkout")
+	c.MarkFlagsOneRequired("upstream", "observe")
 	c.Flags().IntVar(&port, "port", 4101, "Loopback recording port")
 	c.Flags().BoolVar(&opts.Append, "append", false, "Add to the existing recording")
 	c.Flags().BoolVar(&opts.AllowWrites, "allow-writes", false, "Forward modifying requests to the live upstream")
