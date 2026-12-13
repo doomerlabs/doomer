@@ -1,0 +1,151 @@
+# Service doubles
+
+Use `doomer test` to run local substitutes for backend services. Your application sends requests to the double's URL. You can exercise it by hand, with Playwright, or from a CI job.
+
+## Record a test API
+
+Start a recording proxy in a directory without an existing github double. This example reads the language breakdown of a public GitHub repository.
+
+```sh
+doomer test record github --upstream https://api.github.com
+```
+
+In another terminal, send a request through the proxy.
+
+```sh
+curl -i http://127.0.0.1:4101/repos/golang/go/languages
+```
+
+The proxy forwards traffic to the live origin. Each completed capture writes a file under `.doomer/doubles/github/recordings/`. Stop with Ctrl+C and inspect the files before committing or uploading them. Use `--append` to add interactions for the same origin. By default the recorder accepts GET and HEAD. Use `--allow-writes` only with a disposable upstream where you intend to make real changes.
+
+Use synthetic data. The recorder persists selected headers, paths, query strings, JSON requests and JSON or text responses. It forwards Authorization and X-API-Key to the configured upstream, excludes them from the recording, omits cookies, and rejects common sensitive query parameters and JSON keys. Secrets inside arbitrary strings, paths or unrecognized fields can still appear. Each request or response body is limited to 4 MiB.
+
+## Replay locally or in CI
+
+```sh
+doomer test validate github
+doomer test serve github --seed 42
+```
+
+Repeat the curl command with the upstream offline. Matching uses method, escaped path, parsed query, declared headers and JSON body. An unexpected request gets a local 404. Each interaction advances independently through its responses and repeats the last one. Start several doubles with `doomer test serve github google-login`. They use consecutive ports starting at 4101 in argument order.
+
+Use `--port` and `--control-port` for separate parallel workers. The control API listens on loopback. Wait for `http://127.0.0.1:4100/ready` before starting the application. Run the same command in a separate shell, a container with the CLI and fixtures mounted, or a CI background step. In a container, use `--host 0.0.0.0` for replay and expose only the required test ports to your test network.
+
+## Exercise failures
+
+```sh
+doomer test fault github --failure-rate 0.1 --failure-code 503
+doomer test logs github
+doomer test reset github
+```
+
+The example gives each matched request a 10% chance of returning 503. Injected failures leave the recorded sequence in place. Run `fault` again to replace the settings. Reset clears the faults, cursors, logs and generated login grants and restarts the random sequence. A seed reproduces decisions for the same request order and settings.
+
+Use the same flags on `serve` to start with failures enabled. Try `--latency 500ms --jitter 100ms`, `--disconnect-rate 0.05`, `--bandwidth 1048576` (bytes per second), or `--cut-after 32768` to interrupt a response after 32 KiB.
+
+## Check for upstream changes
+
+```sh
+doomer test verify github --upstream https://api.github.com
+doomer test refresh github/INTERACTION --upstream https://api.github.com
+```
+
+Replace INTERACTION with the filename stem from the verification report. Verification reports changed fields and exits nonzero on drift. Refresh rewrites changed baselines as formatted JSON and preserves separate overrides. Review the Git diff. Use `--token-env GITHUB_TOKEN` to supply a bearer token from the environment. Verification checks the selected origin against each recording. Replaying writes requires explicit `--allow-writes`. Select a single-response recording for verification. Generated services, sequences and imported fixtures without an upstream require manual review.
+
+## Store a private version
+
+```sh
+doomer login
+doomer test upload github
+doomer test download github --dir ./scratch
+```
+
+Upload sends the selected recording and override files plus available GitHub repository, commit and path information to your signed-in account. Open the printed link to inspect that version. Download retrieves the latest upload under that name. Use `--version SHA256` to pin one. Choose a new destination so local edits are protected. Each file can be up to 8 MiB, with a combined 16 MiB limit and a 24 MiB transfer limit.
+
+## Bring WireMock mappings
+
+```sh
+doomer test import payments --from wiremock ./mappings
+```
+
+Point at a directory of individual JSON stubs with simple filenames. The importer supports exact methods, url or urlPath, equalTo headers, inline body or jsonBody, status, response headers and fixedDelayMilliseconds. It rejects unsupported features such as templates, priorities and custom matchers.
+
+## Write a double by hand
+
+Create `.doomer/doubles/github/recordings/repository.yaml` in an empty example project.
+
+```yaml
+version: doomer.test/v1
+request:
+  method: GET
+  path: /repos/example/monorepo
+responses:
+  - status: 200
+    body:
+      id: 42
+      updated_at: "2026-01-01T00:00:00Z"
+compare:
+  body:
+    /updated_at: datetime
+```
+
+Start `doomer test serve github` and call `curl -i http://127.0.0.1:4101/repos/example/monorepo`. To try a transient failure, put the following in `.doomer/doubles/github/overrides/repository.yaml` and restart the server.
+
+```yaml
+version: doomer.test/v1
+responses:
+  - status: 503
+  - status: 200
+    body: {id: 42}
+```
+
+An override replaces the entire response list for the matching filename stem during local replay. Verification always uses the baseline. Files can be YAML or JSON. Use letters, digits, hyphens and underscores for names, starting with a letter or digit.
+
+## Generated services
+
+For a real read-only Git remote, create `.doomer/doubles/github-clone/recordings/repository.yaml` with this recipe. The CLI uses the installed Git executable to generate a temporary bare repository with a deterministic binary payload and a revision file.
+
+```yaml
+version: doomer.test/v1
+kind: git
+commits: 100
+sizeMiB: 8
+```
+
+```sh
+doomer test serve github-clone --cut-after 32768
+```
+
+Run `git clone http://127.0.0.1:4101 interrupted` from another shell. The pack should be interrupted. Run `doomer test reset github-clone`, then clone into a fresh directory. Increase sizeMiB up to 2048 and commits up to 100000 as local resources permit.
+
+For Google sign-in, create `.doomer/doubles/google-login/recordings/provider.yaml` and run `doomer test serve google-login`.
+
+```yaml
+version: doomer.test/v1
+kind: google-login
+redirectURI: http://127.0.0.1:3100/auth/callback/google
+```
+
+Configure your test application's authorization, token and user info URLs on the double's origin at `/o/oauth2/v2/auth`, `/token` and `/v1/userinfo`. Use dummy credentials and an isolated database. The local provider accepts synthetic .test email addresses, returns the supplied state to the pinned loopback callback, issues single-use codes and returns a verified test identity. It implements the access-token login flow only. Each generated service uses a single recipe.
+
+## HTTP file reference
+
+[JSON Schema for v1](../schema/test-double.v1.schema.json) describes the documents. The CLI enforces additional size, origin and data checks. The discovery root defaults to `.doomer/doubles` under the working directory. Pass `--dir PATH` to use another root.
+
+- `version` is required. Unknown versions and fields fail validation.
+- `upstream` is the origin used for live verification. `recordedAt` is the capture time. Both are optional for hand-authored replay.
+- `request` requires a method and escaped path. `query` is the encoded string without a question mark. Request query key order is normalized. Set `ignoreQuery: true` to match any non-sensitive query. Headers are string pairs and match by case-insensitive name and exact value. If supplied, `body` matches a JSON value, ignoring object key order and whitespace. Overlapping matches return an error.
+- `responses` contains at least one response. Each requires an HTTP status. Set optional `headers`, JSON `body` or raw `text`, `delay` (e.g. 250ms), and `disconnect` (boolean). A disconnect closes the connection before headers. Repeated captures with a changed response append to the sequence. Identical consecutive responses below status 400 coalesce. Repeated errors stay in the sequence so tests can exercise retries.
+- `compare.headers` maps header names to rules. Date, ETag, Last-Modified, X-RateLimit-Remaining and X-RateLimit-Reset compare presence by default. `compare.body` maps JSON pointers to rules. Choose `exact` (default), `present` (retain presence), `integer`, `datetime` (RFC 3339) or `ignore` (including missing fields). Arrays compare in order. Accepted volatile values keep their recorded representation on refresh.
+
+## Control from a test runner
+
+Use the loopback HTTP control API from the test process. GET `/ready` returns 204, GET `/doubles/github/logs` returns the latest 500 events, and POST `/doubles/github/reset` accepts an empty JSON object. POST `/doubles/github/fault` replaces the fault settings. Send Content-Type application/json for POST. Durations here are integer nanoseconds.
+
+```sh
+curl -X POST http://127.0.0.1:4100/doubles/github/fault \
+  -H 'Content-Type: application/json' \
+  -d '{"failureRate":0.1,"failureCode":503,"latency":10000000}'
+```
+
+Other fields are `disconnectRate`, `jitter`, `bandwidth` and `cutAfter`. The two probabilities must sum to at most one. In CI start a separate process per worker and terminate it on teardown. Only replay binds to the address set by `--host`.
