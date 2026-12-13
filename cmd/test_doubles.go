@@ -24,7 +24,7 @@ func newTestCommand(app *application.App, api, profile *string) *cobra.Command {
 		Example: "doomer test record github --upstream https://api.github.com\ndoomer test serve github --failure-rate 0.1\ndoomer test verify github --upstream https://api.github.com"}
 	root := group.PersistentFlags().String("dir", ".doomer/doubles", "Directory containing doubles")
 	control := group.PersistentFlags().Int("control-port", 4100, "Local control API port")
-	group.AddCommand(testRecord(root), testServe(root, control), testVerify(root, false), testVerify(root, true))
+	group.AddCommand(testRecord(root), testUse(root), testServe(root, control), testVerify(root, false), testVerify(root, true))
 	for _, action := range []string{"logs", "reset", "fault"} {
 		group.AddCommand(testControl(control, action))
 	}
@@ -61,35 +61,64 @@ func newTestCommand(app *application.App, api, profile *string) *cobra.Command {
 	return group
 }
 
+func testUse(root *string) *cobra.Command {
+	return &cobra.Command{
+		Use:   "use NAME [NAME...] -- COMMAND [ARG...]",
+		Short: "Run a local Node app with recorded OAuth redirects and fetch calls",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			n := cmd.ArgsLenAtDash()
+			if n < 1 || n == len(args) {
+				return errors.New("expected test use NAME [NAME...] -- COMMAND [ARG...]")
+			}
+			return doubles.RunNode(cmd.Context(), *root, args[:n], args[n:], false, cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr())
+		},
+	}
+}
+
 func testRecord(root *string) *cobra.Command {
 	var opts doubles.RecorderOptions
 	var observe bool
 	var port int
-	c := &cobra.Command{Use: "record NAME", Short: "Record HTTP traffic through a proxy or observe a local app", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-		if err := doubles.CheckName(args[0]); err != nil {
-			return err
-		}
-		out := cmd.OutOrStdout()
-		dir := filepath.Join(*root, args[0])
-		if observe {
-			if len(opts.Upstreams) != 0 || opts.Append || opts.AllowWrites || len(opts.Generate) != 0 || cmd.Flags().Changed("port") {
-				return errors.New("--observe receives one sanitized batch and cannot be combined with proxy options")
+	c := &cobra.Command{Use: "record NAME [-- COMMAND [ARG...]]", Short: "Record HTTP traffic or run a Node app to learn an OAuth login",
+		Example: "doomer test record login -- npm run dev",
+		Args: func(cmd *cobra.Command, args []string) error {
+			if n := cmd.ArgsLenAtDash(); n >= 0 {
+				if n != 1 || len(args) < 2 {
+					return errors.New("expected test record NAME -- COMMAND [ARG...]")
+				}
+				return nil
 			}
-			return doubles.Observe(cmd.Context(), dir, out)
-		}
-		rec, err := doubles.NewHTTPRecorder(dir, opts, out)
-		if err != nil {
-			return err
-		}
-		fmt.Fprintln(out, "Recording live traffic. Use synthetic data and inspect saved files before sharing.")
-		err = doubles.Run(cmd.Context(), rec.Endpoints(args[0], port), out)
-		return errors.Join(err, rec.Result())
-	}}
+			return cobra.ExactArgs(1)(cmd, args)
+		}, RunE: func(cmd *cobra.Command, args []string) error {
+			if err := doubles.CheckName(args[0]); err != nil {
+				return err
+			}
+			out := cmd.OutOrStdout()
+			dir := filepath.Join(*root, args[0])
+			if cmd.ArgsLenAtDash() == 1 {
+				if observe || len(opts.Upstreams) != 0 || opts.Append || opts.AllowWrites || opts.Learn || len(opts.Generate) != 0 || cmd.Flags().Changed("port") {
+					return errors.New("Node recording cannot be combined with proxy or --observe options")
+				}
+				return doubles.RunNode(cmd.Context(), *root, args[:1], args[1:], true, cmd.InOrStdin(), out, cmd.ErrOrStderr())
+			}
+			if observe {
+				if len(opts.Upstreams) != 0 || opts.Append || opts.AllowWrites || len(opts.Generate) != 0 || cmd.Flags().Changed("port") {
+					return errors.New("--observe receives one sanitized batch and cannot be combined with proxy options")
+				}
+				return doubles.Observe(cmd.Context(), dir, out)
+			}
+			rec, err := doubles.NewHTTPRecorder(dir, opts, out)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintln(out, "Recording live traffic. Use synthetic data and inspect saved files before sharing.")
+			err = doubles.Run(cmd.Context(), rec.Endpoints(args[0], port), out)
+			return errors.Join(err, rec.Result())
+		}}
 	c.Flags().StringArrayVar(&opts.Upstreams, "upstream", nil, "Live HTTP(S) origin; repeat for consecutive ports")
 	c.Flags().StringArrayVar(&opts.Generate, "generate", nil, "Also generate values for this response field with --learn (repeatable)")
 	c.Flags().BoolVar(&opts.Learn, "learn", false, "Learn variable relationships and substitute sensitive fields in synthetic traffic")
 	c.Flags().BoolVar(&observe, "observe", false, "Learn one sanitized batch from an instrumented app in this checkout")
-	c.MarkFlagsOneRequired("upstream", "observe")
 	c.Flags().IntVar(&port, "port", 4101, "Loopback recording port")
 	c.Flags().BoolVar(&opts.Append, "append", false, "Add to the existing recording")
 	c.Flags().BoolVar(&opts.AllowWrites, "allow-writes", false, "Forward modifying requests to the live upstream")

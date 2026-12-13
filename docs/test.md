@@ -1,6 +1,31 @@
 # Service doubles
 
-Use `doomer test` to run local substitutes for backend services. Your application sends requests to the double's URL. You can exercise it by hand, with Playwright, or from a CI job.
+Use `doomer test` to run local substitutes for backend services. You can exercise them by hand, with Playwright, or from a CI job.
+
+## Try a browser login from a Node app
+
+Run your normal development command under the CLI. Pick a new recording name. The name has no effect on which provider is recorded.
+
+```sh
+doomer test record login -- npm run dev
+```
+
+Open the app in a private window. Sign in once with a test account through the real provider. When you see `Recorded 3 interactions`, stop the app with Ctrl+C. Inspect `.doomer/doubles/login/recordings/*.json`. The three v1 files describe the authorization redirect, token exchange and profile request. The first redirect is inferred from the two sides of the browser trip. The CLI saves the batch when the profile request succeeds, before the app finishes creating a session.
+
+To try the same flow with a synthetic user, point the app at an isolated development database and run:
+
+```sh
+doomer test use login -- npm run dev
+```
+
+Open the app on localhost or 127.0.0.1 in a fresh browser session. Click the same sign-in button. A one-time URL on the app's own origin sends the browser to the recorded callback path with fresh state from the app and a generated code. The local double handles the two server-side fetch calls. The app still validates state and creates its own session. Use only trusted recordings. Never expose replay through a public tunnel or use a shared account database.
+
+This experimental mode preloads a module in the child command via `NODE_OPTIONS`. It requires Node 20+, a private Unix socket and a single HTTP server process. It supports server-issued OAuth code redirects, a GET callback with code and state, a form token exchange with a client secret, and a bearer GET returning JSON with a `sub` field. Both backend calls must use global `fetch` in the callback. No application edits, SDK or separate `serve` command are required.
+
+- The recording retains origins, paths and selected protocol metadata. It replaces personal fields with test values, omits signed tokens, and uses templates for state, codes and access tokens. Review paths before sharing. Your app's own logs are unchanged.
+- Replay skips the provider's UI and cannot validate passwords, consent screens, signed ID tokens or domain membership. A new test identity may land on a signup or waitlist page.
+- Unmatched direct fetches to recorded origins fail. Other traffic stays live, including a development relay's state registration if configured. Browser-side fetches, client-side redirects and other HTTP clients are outside this mode.
+- Use multiple names with `test use` for separate OAuth recordings with distinct origins. For general HTTP recordings use the proxy below and `test serve`.
 
 ## Record a test API
 
