@@ -194,6 +194,11 @@ func verificationError(ctx context.Context, err error) error {
 	return err
 }
 
+func readVerificationBody(ctx context.Context, body io.Reader) ([]byte, error) {
+	b, err := readBody(body)
+	return b, verificationError(ctx, err)
+}
+
 func (o VerifyOptions) fetch(ctx context.Context, e Entry) (Response, error) {
 	r := e.Request
 	if e.Dynamic {
@@ -237,8 +242,8 @@ func (o VerifyOptions) fetch(ctx context.Context, e Entry) (Response, error) {
 	if resp.StatusCode != e.Responses[0].Status && (resp.StatusCode == 401 || resp.StatusCode == 403 || resp.StatusCode == 429 || resp.StatusCode >= 500) {
 		return Response{}, fmt.Errorf("upstream returned %d; check credentials or availability before refreshing", resp.StatusCode)
 	}
-	b, err := readBody(resp.Body)
-	if err := verificationError(ctx, err); err != nil {
+	b, err := readVerificationBody(ctx, resp.Body)
+	if err != nil {
 		return Response{}, err
 	}
 	return snapshot(resp, b)

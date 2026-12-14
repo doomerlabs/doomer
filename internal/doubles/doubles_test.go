@@ -14,7 +14,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"testing/iotest"
 )
 
 func TestRecordReplayAndSelectiveRefresh(t *testing.T) {
@@ -223,11 +222,18 @@ func TestStandaloneRedirectUsesBoundPort(t *testing.T) {
 	check(NewService("redirect", entries, Faults{}, 1, io.Discard))
 }
 
+type truncatedRead struct{ cancel context.CancelFunc }
+
+func (r truncatedRead) Read([]byte) (int, error) {
+	r.cancel()
+	return 0, io.ErrUnexpectedEOF
+}
+
 func TestVerifyReportsConcurrentReadFailureAndCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	_, err := readBody(io.MultiReader(strings.NewReader("partial"), iotest.ErrReader(io.ErrUnexpectedEOF)))
-	err = verificationError(ctx, err)
+	defer cancel()
+	// Cancellation arrives after the partial body, during the failing read.
+	_, err := readVerificationBody(ctx, io.MultiReader(strings.NewReader("partial"), truncatedRead{cancel}))
 	if !errors.Is(err, io.ErrUnexpectedEOF) || !errors.Is(err, context.Canceled) {
 		t.Fatalf("missing failure cause: %v", err)
 	}
