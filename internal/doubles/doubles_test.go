@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 )
 
 func TestRecordReplayAndSelectiveRefresh(t *testing.T) {
@@ -220,6 +221,16 @@ func TestStandaloneRedirectUsesBoundPort(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(NewService("redirect", entries, Faults{}, 1, io.Discard))
+}
+
+func TestVerifyReportsConcurrentReadFailureAndCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err := readBody(io.MultiReader(strings.NewReader("partial"), iotest.ErrReader(io.ErrUnexpectedEOF)))
+	err = verificationError(ctx, err)
+	if !errors.Is(err, io.ErrUnexpectedEOF) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("missing failure cause: %v", err)
+	}
 }
 
 func TestVerifyCancellationDuringLastRequest(t *testing.T) {

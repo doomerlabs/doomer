@@ -185,6 +185,15 @@ type VerifyOptions struct {
 	Refresh, AllowWrites bool
 }
 
+// A deadline can race with a more specific transport or body read error.
+// Keep both causes discoverable without duplicating an existing cancellation.
+func verificationError(ctx context.Context, err error) error {
+	if cause := ctx.Err(); cause != nil && !errors.Is(err, cause) {
+		return errors.Join(err, cause)
+	}
+	return err
+}
+
 func (o VerifyOptions) fetch(ctx context.Context, e Entry) (Response, error) {
 	r := e.Request
 	if e.Dynamic {
@@ -222,20 +231,14 @@ func (o VerifyOptions) fetch(ctx context.Context, e Entry) (Response, error) {
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		if ctx.Err() != nil {
-			return Response{}, ctx.Err()
-		}
-		return Response{}, fmt.Errorf("upstream request failed: %w", err)
+		return Response{}, fmt.Errorf("upstream request failed: %w", verificationError(ctx, err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != e.Responses[0].Status && (resp.StatusCode == 401 || resp.StatusCode == 403 || resp.StatusCode == 429 || resp.StatusCode >= 500) {
 		return Response{}, fmt.Errorf("upstream returned %d; check credentials or availability before refreshing", resp.StatusCode)
 	}
 	b, err := readBody(resp.Body)
-	if ctx.Err() != nil {
-		return Response{}, ctx.Err()
-	}
-	if err != nil {
+	if err := verificationError(ctx, err); err != nil {
 		return Response{}, err
 	}
 	return snapshot(resp, b)

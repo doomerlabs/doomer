@@ -77,8 +77,11 @@ func safeFields(headers map[string]string, body json.RawMessage) error {
 
 func readBody(r io.Reader) ([]byte, error) {
 	body, err := io.ReadAll(io.LimitReader(r, MaxBody+1))
-	if err != nil || len(body) > MaxBody {
-		return nil, errors.New("unreadable body or body exceeds 4 MiB")
+	if err != nil {
+		return nil, fmt.Errorf("unreadable body: %w", err)
+	}
+	if len(body) > MaxBody {
+		return nil, errors.New("body exceeds 4 MiB")
 	}
 	return body, nil
 }
