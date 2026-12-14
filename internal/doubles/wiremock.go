@@ -35,6 +35,9 @@ func convertMapping(file string, data []byte) (Interaction, error) {
 		return Interaction{}, err
 	}
 	r := m.Request
+	if !validMethod(r.Method) {
+		return Interaction{}, errors.New("WireMock mapping requires an explicit GET, HEAD, OPTIONS, POST, PUT, PATCH or DELETE method; ANY and omitted methods are unsupported")
+	}
 	if (r.URL == "") == (r.URLPath == "") {
 		return Interaction{}, errors.New("expected either url or urlPath")
 	}

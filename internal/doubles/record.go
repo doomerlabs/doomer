@@ -84,14 +84,14 @@ func readBody(r io.Reader) ([]byte, error) {
 }
 
 func snapshot(resp *http.Response, body []byte) (Response, error) {
-	result, err := readSnapshot(resp, body)
+	result, err := readSnapshot(resp, body, false)
 	if err != nil {
 		return result, err
 	}
 	return result, safeFields(result.Headers, result.Body)
 }
 
-func readSnapshot(resp *http.Response, body []byte) (Response, error) {
+func readSnapshot(resp *http.Response, body []byte, learn bool) (Response, error) {
 	result := Response{Status: resp.StatusCode, Headers: map[string]string{}}
 	for _, key := range []string{"Content-Type", "Cache-Control", "ETag", "Last-Modified", "Date", "Retry-After", "X-RateLimit-Limit", "X-RateLimit-Remaining", "X-RateLimit-Reset"} {
 		if v := resp.Header.Get(key); v != "" {
@@ -102,6 +102,13 @@ func readSnapshot(resp *http.Response, body []byte) (Response, error) {
 		target, err := redirectURL(resp.Request.URL, location)
 		if err != nil {
 			return result, err
+		}
+		// Only the learner can replace sensitive redirect parameters with
+		// generated values. Static capture and verification must reject them.
+		if !learn {
+			if _, err := queryKey(target.RawQuery); err != nil {
+				return result, errors.New("sensitive redirect parameters cannot be recorded without --learn")
+			}
 		}
 		result.Redirect = target.String()
 		// Redirect HTML commonly repeats the full URL including private parameters.
@@ -263,7 +270,7 @@ func (r *Recorder) persist(i Interaction) (string, error) {
 }
 
 func (r *Recorder) ServeHTTP(w http.ResponseWriter, in *http.Request) {
-	r.record(w, in, r.origins[0], 4101)
+	r.record(w, in, r.origins[0], listenerPort(in))
 }
 func (r *Recorder) record(w http.ResponseWriter, in *http.Request, origin string, port int) {
 	fail := func(status int, reason string) {
@@ -357,7 +364,7 @@ func (r *Recorder) record(w http.ResponseWriter, in *http.Request, origin string
 		fail(502, err.Error())
 		return
 	}
-	result, err := readSnapshot(resp, body)
+	result, err := readSnapshot(resp, body, r.dynamic)
 	if err != nil {
 		fail(502, "cannot record response: "+err.Error())
 		return

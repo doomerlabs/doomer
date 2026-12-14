@@ -2,7 +2,9 @@ package doubles
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -162,5 +164,91 @@ func TestWireMockAndControl(t *testing.T) {
 	}
 	if _, err := convertMapping("a.json", []byte(strings.Replace(stub, "urlPath", "urlPattern", 1))); err == nil {
 		t.Fatal("unsupported pattern accepted")
+	}
+}
+
+func TestStaticRedirectRejectsSensitiveParameters(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/callback?%63ode=private-authorization-code", 302)
+	}))
+	defer upstream.Close()
+	dir := filepath.Join(t.TempDir(), "login")
+	rec, err := NewRecorder(dir, upstream.URL, false, false, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := exchange(rec, "GET", "/login", "", "")
+	if w.Code != 502 || !strings.Contains(w.Body.String(), "sensitive redirect") || strings.Contains(w.Body.String(), "private-") {
+		t.Fatalf("unexpected redirect response %d: %s", w.Code, w.Body)
+	}
+	if files, err := readDir(dir); err != nil || len(files) != 0 {
+		t.Fatal("unsafe redirect recorded", err)
+	}
+}
+
+func TestStandaloneRedirectUsesBoundPort(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/destination", 307)
+	}))
+	defer upstream.Close()
+	dir := filepath.Join(t.TempDir(), "redirect")
+	rec, err := NewRecorder(dir, upstream.URL, false, false, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(h http.Handler) {
+		t.Helper()
+		server := httptest.NewServer(h)
+		defer server.Close()
+		req, err := http.NewRequest("GET", server.URL, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Host = "example.invalid:9999"
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		if res.StatusCode != 307 || res.Header.Get("Location") != server.URL+"/destination" {
+			t.Fatalf("wrong local redirect %d %s", res.StatusCode, res.Header.Get("Location"))
+		}
+	}
+	check(rec)
+	_, entries, err := Read(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(NewService("redirect", entries, Faults{}, 1, io.Discard))
+}
+
+func TestVerifyCancellationDuringLastRequest(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cancel()
+		<-r.Context().Done()
+	}))
+	defer upstream.Close()
+	dir := filepath.Join(t.TempDir(), "verify")
+	interaction := Interaction{Version: Version, Upstream: upstream.URL, Request: Request{Method: "GET", Path: "/last"}, Responses: []Response{{Status: 200}}}
+	data, err := encode(interaction)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Install(dir, Files{"recordings/last.json": string(data)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := Verify(ctx, dir, "", VerifyOptions{Upstream: upstream.URL}, io.Discard); !errors.Is(err, context.Canceled) {
+		t.Fatalf("lost cancellation: %v", err)
+	}
+}
+
+func TestWireMockRequiresExplicitMethod(t *testing.T) {
+	for _, method := range []string{"", `"method":"ANY",`, `"method":"CONNECT",`} {
+		_, err := convertMapping("test.json", []byte(`{"request":{`+method+`"url":"/resource"},"response":{"status":200}}`))
+		if err == nil || !strings.Contains(err.Error(), "ANY and omitted methods") {
+			t.Fatalf("expected explicit method error, got %v", err)
+		}
 	}
 }

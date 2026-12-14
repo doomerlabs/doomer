@@ -183,7 +183,7 @@ func pause(ctx context.Context, d time.Duration) bool {
 	}
 }
 func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	s.serve(w, r, s.entries[0].Upstream, 4101)
+	s.serve(w, r, s.entries[0].Upstream, listenerPort(r))
 }
 func (s *Service) serve(w http.ResponseWriter, r *http.Request, origin string, port int) {
 	var body []byte

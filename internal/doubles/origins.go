@@ -27,6 +27,15 @@ func (o origins) validate() error {
 	return nil
 }
 
+// Direct http.Handler users may bind any port. A request Host header is
+// client-controlled and cannot be used to build a redirect destination.
+func listenerPort(r *http.Request) int {
+	if addr, ok := r.Context().Value(http.LocalAddrContextKey).(*net.TCPAddr); ok {
+		return addr.Port
+	}
+	return 0
+}
+
 func (o origins) endpoints(name, host string, port int, handler func(string, int) http.Handler) []Endpoint {
 	var eps []Endpoint
 	if len(o) == 0 {
@@ -37,7 +46,13 @@ func (o origins) endpoints(name, host string, port int, handler func(string, int
 		if origin != "" {
 			label += " [" + origin + "]"
 		}
-		eps = append(eps, Endpoint{Name: label, Address: net.JoinHostPort(host, strconv.Itoa(port+i)), Handler: handler(origin, port)})
+		h := handler(origin, port)
+		if port == 0 && len(o) == 1 {
+			h = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				handler(origin, listenerPort(r)).ServeHTTP(w, r)
+			})
+		}
+		eps = append(eps, Endpoint{Name: label, Address: net.JoinHostPort(host, strconv.Itoa(port+i)), Handler: h})
 	}
 	return eps
 }
@@ -74,6 +89,9 @@ func (o origins) localRedirect(raw string, port int) (string, error) {
 		return "", errors.New("invalid redirect")
 	}
 	if idx := slices.Index(o, u.Scheme+"://"+u.Host); idx >= 0 {
+		if port <= 0 || port+idx > 65535 {
+			return "", errors.New("redirect needs a valid local listener port")
+		}
 		u.Scheme = "http"
 		u.Host = fmt.Sprintf("127.0.0.1:%d", port+idx)
 	} else if u.Scheme != "http" || (u.Hostname() != "localhost" && u.Hostname() != "127.0.0.1") {

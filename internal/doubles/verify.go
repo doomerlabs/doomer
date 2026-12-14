@@ -222,13 +222,19 @@ func (o VerifyOptions) fetch(ctx context.Context, e Entry) (Response, error) {
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return Response{}, errors.New("upstream request failed")
+		if ctx.Err() != nil {
+			return Response{}, ctx.Err()
+		}
+		return Response{}, fmt.Errorf("upstream request failed: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != e.Responses[0].Status && (resp.StatusCode == 401 || resp.StatusCode == 403 || resp.StatusCode == 429 || resp.StatusCode >= 500) {
 		return Response{}, fmt.Errorf("upstream returned %d; check credentials or availability before refreshing", resp.StatusCode)
 	}
 	b, err := readBody(resp.Body)
+	if ctx.Err() != nil {
+		return Response{}, ctx.Err()
+	}
 	if err != nil {
 		return Response{}, err
 	}
