@@ -41,7 +41,11 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@4dc6199c7b1a012772edbd06daecab0f50c9053c
         with:
-          go-version-file: e2e-runner/go.mod
+          # The runner sets GOTOOLCHAIN=local when compiling the CLI under test.
+          go-version-file: component/go.mod
+          cache-dependency-path: |
+            component/go.sum
+            e2e-runner/go.sum
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 22.20.0

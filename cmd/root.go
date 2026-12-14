@@ -160,6 +160,7 @@ func newRootCommand(injected *application.App) *cobra.Command {
 	root.AddCommand(newHasPermissionCommand(app, &apiURL, &profile))
 	root.AddCommand(newOnboardCommand(app, &apiURL, &profile))
 	root.AddCommand(newProjectCommand(app, &apiURL, &profile))
+	root.AddCommand(newTestCommand(app, &apiURL, &profile))
 	root.AddCommand(newAdversaryCommand(app, &apiURL, &profile))
 	root.AddCommand(newReviewCommand(app, &apiURL, &profile), newScanCommand(app, &apiURL, &profile))
 	root.AddCommand(newFindingCommand(app, &apiURL, &profile))

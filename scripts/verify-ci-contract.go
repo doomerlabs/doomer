@@ -182,7 +182,7 @@ func validatePinnedActions(path string, workflow *yaml.Node) {
 	}
 }
 
-func requireGoToolchain(job *yaml.Node, jobID string) {
+func requireGoToolchain(job *yaml.Node, jobID, versionFile string) {
 	setupCount := 0
 	for _, step := range steps(job) {
 		uses := scalar(value(step, "uses"))
@@ -194,8 +194,8 @@ func requireGoToolchain(job *yaml.Node, jobID string) {
 			fail("job %s setup-go action is not pinned to a full checksum: %s", jobID, uses)
 		}
 		with := value(step, "with")
-		if got := scalar(value(with, "go-version-file")); got != "go.mod" {
-			fail("job %s setup-go go-version-file = %q; want go.mod", jobID, got)
+		if got := scalar(value(with, "go-version-file")); got != versionFile {
+			fail("job %s setup-go go-version-file = %q; want %s", jobID, got, versionFile)
 		}
 		if got := scalar(value(with, "go-version")); got != "" {
 			fail("job %s must not override the go.mod toolchain with go-version %q", jobID, got)
@@ -229,7 +229,7 @@ func validateCI(workflow *yaml.Node) {
 		}
 	}
 	for _, id := range goJobs {
-		requireGoToolchain(requiredValue(jobs, id), "ci "+id)
+		requireGoToolchain(requiredValue(jobs, id), "ci "+id, "go.mod")
 	}
 
 	native := requiredValue(jobs, "native-test")
@@ -397,7 +397,7 @@ func validateRelease(workflow *yaml.Node) {
 	if value(jobs, "attest") != nil || nodeContains(workflow, "attest-build-provenance") {
 		fail("release workflow must not use GitHub-native attestation from Depot CI")
 	}
-	requireGoToolchain(requiredValue(jobs, "build-and-test"), "release build-and-test")
+	requireGoToolchain(requiredValue(jobs, "build-and-test"), "release build-and-test", "go.mod")
 	requireNoPublicationCredentials(findStep(requiredValue(jobs, "build-and-test"), "Build deterministic release bundle"), "release build step")
 
 	github := requiredValue(jobs, "publish-github")
@@ -530,6 +530,7 @@ func validateMDMSigning(path string, workflow *yaml.Node) {
 
 func validateAgentRecordings(workflow *yaml.Node) {
 	job := requiredValue(workflow, "jobs", "onboarding")
+	requireGoToolchain(job, "agent-e2e onboarding", "component/go.mod")
 	if !nodeContains(requiredValue(job, "if"), "github.event.pull_request.head.repo.full_name == github.repository") {
 		fail("shared E2E must exclude fork credentials")
 	}

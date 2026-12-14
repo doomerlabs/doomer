@@ -19,6 +19,11 @@ make build
 ./bin/doomer --help
 ```
 
+## Doomer Test
+
+Use `doomer test --help` to record and serve backend dependencies, inject failures,
+and check for upstream changes. See [Service doubles and the v1 format](docs/test.md).
+
 ## Coding-agent onboarding
 
 Use the Node manager for installation, updates, consent and agent hooks:
