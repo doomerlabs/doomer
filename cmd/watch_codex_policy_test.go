@@ -149,3 +149,66 @@ func TestNodePolicyPreservesRepositoryGrant(t *testing.T) {
 		t.Fatal("policy inspection changed upload grant")
 	}
 }
+
+func TestNodeCodexPolicyUnsafeHomeDoesNotBlockHealthyHome(t *testing.T) {
+	isolate(t)
+	healthy, original := currentCodexFixture(t)
+	t.Chdir(t.TempDir())
+	t.Setenv("DOOMER_TOKEN", "doomer_anon_"+strings.Repeat("a", 43))
+	manager, unsafeHome := t.TempDir(), t.TempDir()
+	api := "https://doomer.ai/api"
+	raw, err := json.Marshal(agentHookState{API: api, Grants: []agentUploadGrant{{Scope: "global", API: api, ApprovedAt: time.Now()}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(manager, "state.json"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(healthy, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	unsafe := filepath.Join(unsafeHome, "config.toml")
+	target := filepath.Join(t.TempDir(), "shared.toml")
+	if err := os.WriteFile(target, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, unsafe); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	inspect := func(home string) codexReviewPolicy {
+		t.Helper()
+		t.Setenv("CODEX_HOME", home)
+		out, err := execute(t, "", "watch", "codex-policy", "--manager-home", manager)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var report npmCodexPolicyReport
+		if err := json.Unmarshal([]byte(out), &report); err != nil || len(report.Policies) != 1 {
+			t.Fatalf("invalid policy report: %v", err)
+		}
+		return report.Policies[0]
+	}
+	blocked := inspect(unsafeHome)
+	if blocked.State != "blocked" || blocked.ConfigPath != unsafe || !strings.Contains(blocked.Action, unsafe) ||
+		len(blocked.InstallCommand)+len(blocked.DeclineCommand) != 0 || blocked.ExtraPolicy != "" {
+		t.Fatal("unsafe home needs a file-specific diagnostic and no decision commands")
+	}
+	proposal := inspect(filepath.Dir(healthy))
+	if proposal.State != "missing" || npmCodexProposal(proposal) == "" {
+		t.Fatal("missing healthy proposal")
+	}
+	t.Setenv("CODEX_HOME", unsafeHome)
+	if _, err := execute(t, "", proposal.InstallCommand[1:]...); err == nil {
+		t.Fatal("unsafe home accepted a policy decision")
+	}
+	t.Setenv("CODEX_HOME", filepath.Dir(healthy))
+	if _, err := execute(t, "", proposal.InstallCommand[1:]...); err != nil {
+		t.Fatal(err)
+	}
+	if inspect(filepath.Dir(healthy)).State != "configured" {
+		t.Fatal("healthy profile was not configured")
+	}
+	if got, err := os.ReadFile(target); err != nil || string(got) != string(original) {
+		t.Fatal("linked configuration changed")
+	}
+}
