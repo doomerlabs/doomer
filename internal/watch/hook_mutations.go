@@ -12,6 +12,10 @@ import (
 // editing commands without executing them. Walking the tree still finds writes
 // in pipelines, compound commands and command/process substitutions.
 func shellMutates(command string) bool {
+	return shellHasMutation(command, true)
+}
+
+func shellHasMutation(command string, includeRedirects bool) bool {
 	file, err := syntax.NewParser().Parse(strings.NewReader(command), "")
 	if err != nil {
 		// Unknown commands cannot claim ownership of another chat's edits.
@@ -26,7 +30,7 @@ func shellMutates(command string) bool {
 		case *syntax.Redirect:
 			switch n.Op {
 			case syntax.RdrOut, syntax.AppOut, syntax.RdrInOut, syntax.RdrClob, syntax.RdrAll, syntax.AppAll:
-				mutating = true
+				mutating = includeRedirects
 			}
 		case *syntax.CallExpr:
 			args := make([]string, len(n.Args))
