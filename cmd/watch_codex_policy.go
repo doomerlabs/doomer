@@ -104,7 +104,19 @@ func newNodeCodexPolicyCommand() *cobra.Command {
 			consent := managedConsentEvidence{Account: account, Service: api, Profile: profile, CredentialDirectory: dir, Agent: "codex", AllRepositories: cfg.AllRepositories, Repository: identity}
 			proposal, _, err := inspectCodexReviewPolicy(consent)
 			if err != nil {
-				return err
+				// A local profile can be unsafe to read even when the account
+				// and grant are valid. Keep other homes inspectable without
+				// turning a failed decision or a mid-inspection change into success.
+				path, pathErr := codexConfigPath()
+				if decision != "" || len(proposals) != 0 || pathErr != nil {
+					return err
+				}
+				proposals = append(proposals, &codexReviewPolicy{
+					ConfigPath: path, State: "blocked", Activation: "unverified",
+					Changes: []string{},
+					Action:  fmt.Sprintf("Cannot inspect Codex reviewer settings at %s. Check that the config is a readable regular file up to 4 MiB and that the reviewer settings and model catalog are valid. No reviewer policy was changed.", path),
+				})
+				break
 			}
 			digest := codexReviewPolicyProposalDigest(store, proposal)
 			declined, err := codexReviewPolicyDeclined(store, proposal)
