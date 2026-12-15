@@ -68,8 +68,13 @@ func HookEditRepositories(ctx context.Context, input HookInput) []string {
 	case command != "":
 		cwd, command = hookShellDirectory(cwd, command)
 		targets = shellWritePaths(command)
-		if len(targets) == 0 && shellMutates(command) {
-			targets = []string{cwd}
+		if len(targets) == 0 {
+			targets = hookBatchTargets(command)
+			// Preserve in-place edits even when the same script redirects
+			// logs. An unknown redirect alone does not identify a checkout.
+			if shellHasMutation(command, false) {
+				targets = append(targets, cwd)
+			}
 		}
 	case mutates(input):
 		for _, path := range []string{args.Path, args.FilePath} {
@@ -87,6 +92,51 @@ func HookEditRepositories(ctx context.Context, input HookInput) []string {
 		}
 	}
 	return repos
+}
+
+// A create-and-verify batch can contain commands outside shellWritePaths'
+// all-or-nothing vocabulary. Attribute literal redirects in its simple prefix
+// only. Stop at an unknown command (which could change the working directory)
+// and never follow substitutions or infer writes from verification arguments.
+func hookBatchTargets(command string) []string {
+	file, err := syntax.NewParser().Parse(strings.NewReader(command), "")
+	if err != nil {
+		return nil
+	}
+	var targets []string
+	var collect func(*syntax.Stmt) bool
+	collect = func(stmt *syntax.Stmt) bool {
+		if stmt.Background || stmt.Negated {
+			return false
+		}
+		if chain, ok := stmt.Cmd.(*syntax.BinaryCmd); ok {
+			return chain.Op == syntax.AndStmt && len(stmt.Redirs) == 0 && collect(chain.X) && collect(chain.Y)
+		}
+		call, ok := stmt.Cmd.(*syntax.CallExpr)
+		if !ok || len(call.Args) == 0 || len(call.Assigns) != 0 {
+			return false
+		}
+		switch shellLiteral(call.Args[0].Parts) {
+		case "mkdir", "printf", "echo", "cat":
+		default:
+			return false
+		}
+		for _, redirect := range stmt.Redirs {
+			if redirect.Op != syntax.RdrOut && redirect.Op != syntax.AppOut {
+				continue
+			}
+			if path, literal := shellWritePath(redirect.Word); literal && path != "" {
+				targets = append(targets, path)
+			}
+		}
+		return true
+	}
+	for _, stmt := range file.Stmts {
+		if !collect(stmt) {
+			break
+		}
+	}
+	return targets
 }
 
 // A literal leading cd guarded by && supplies the working directory for the

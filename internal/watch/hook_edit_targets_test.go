@@ -65,3 +65,46 @@ func TestHookEditRepositories(t *testing.T) {
 		})
 	}
 }
+
+func TestHookEditRepositoriesBatchedShellWrites(t *testing.T) {
+	root := repository(t)
+	nested := func(name string) string {
+		dest := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(dest), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(repository(t), dest); err != nil {
+			t.Fatal(err)
+		}
+		return dest
+	}
+	a, b := nested("org/a"), nested("org/nested/b")
+	nested("unrelated")
+	for _, tc := range []struct {
+		name, command string
+		want          []string
+	}{
+		{"create and verify", `mkdir -p org/a org/nested/b unrelated
+printf 'print("hello")\n' > org/a/hello.py
+printf 'print("hello")\n' > org/nested/b/hello.py
+python3 org/a/hello.py
+python3 org/nested/b/hello.py
+python3 unrelated/check.py`, []string{a, b}},
+		{"chained", `mkdir -p org/a && echo hello > 'org/a/new file' && python3 unrelated/check.py`, []string{a}},
+		{"in-place plus redirected log", "sed -i s/one/two/ file.txt 2>/dev/null", []string{root}},
+		{"ambiguous directory", "mkdir -p org/a; cd elsewhere; echo hello > org/a/file", nil},
+		{"nested substitution", "mkdir -p org/a; echo $(cd elsewhere; echo hello > org/a/file)", nil},
+		{"variable path", `mkdir -p org/a; echo hello > "org/a/$name"`, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := json.Marshal(map[string]string{"cmd": tc.command})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := HookEditRepositories(t.Context(), HookInput{CWD: root, Tool: "exec_command", Input: raw})
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("got %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
