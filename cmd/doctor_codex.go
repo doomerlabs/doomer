@@ -187,7 +187,15 @@ func collectCodexDoctor(c *cobra.Command, directory, manager, evidence string) (
 		report["next"] = "Paste this prompt in the affected Codex chat."
 		report["session_test_prompt"] = doctor.SessionPrompt
 	case legacyIgnored && strings.TrimSpace(policy) == "":
-		report["next"] = "The old settings have no effect on this release. Keep the default Auto-review rules or ask your administrator about a scoped managed supplement. A local auto_review.policy would replace all default rules."
+		const warning = "The old settings have no effect. A local auto_review.policy would replace all default rules and stop automatic updates to them. "
+		switch {
+		case customCodexCatalog(data) || codexPolicyOverride(path, true) != "":
+			report["next"] = warning + "Check /debug-config for a custom model catalog or policy override before updating this profile."
+		case verifiedCodexDefault(path, ver) == "":
+			report["next"] = warning + "Open Codex to refresh this profile’s catalogs. Setup requires a catalog for this version and matching verified reviewer rules in all available CLI and desktop catalogs."
+		default:
+			report["next"] = warning + "The catalog matches the verified default. Rerun setup to check whether this profile can add the scoped Doomer rule."
+		}
 	case legacyIgnored:
 		report["next"] = "Use /debug-config to verify your full local policy, then inspect the scoped Auto-review proposal in the Doomer installer."
 	default:

@@ -248,27 +248,27 @@ func TestCurrentCodexPolicyDistinguishesDefaultHomeFromProjectOverride(t *testin
 	if err := os.WriteFile(other, full, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if got := codexPolicyOverride(path); got != "" {
+	if got := codexPolicyOverride(path, true); got != "" {
 		t.Fatal("default profile unexpectedly blocked an independent profile", got)
 	}
 	trusted := "[projects.'" + home + "']\ntrust_level = 'trusted'\n"
 	if err := os.WriteFile(path, []byte(trusted), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if got := codexPolicyOverride(path); got != other {
+	if got := codexPolicyOverride(path, true); got != other {
 		t.Fatal("missed a trusted project override", got)
 	}
 	if err := os.WriteFile(path, full, 0600); err != nil {
 		t.Fatal(err)
 	}
 	reviewGit(t, home, "init")
-	if got := codexPolicyOverride(path); got != other {
+	if got := codexPolicyOverride(path, true); got != other {
 		t.Fatal("missed a repository policy", got)
 	}
 }
 
 func TestCurrentCodexDoctorApprovalEvidence(t *testing.T) {
-	path, _ := currentCodexFixture(t)
+	path, catalog, _ := defaultPolicyFixture(t)
 	manager := t.TempDir()
 	t.Setenv("CODEX_THREAD_ID", "fixture-thread")
 	t.Setenv("DOOMER_HOME", manager)
@@ -323,8 +323,13 @@ func TestCurrentCodexDoctorApprovalEvidence(t *testing.T) {
 		t.Fatal(status)
 	}
 	recordCodexDoctorReceipt(t.Context(), manager, root, hookIdentity{Session: "fixture-thread", Turn: "fixture-turn"}, false, false)
-	if next := read()["next"].(string); !strings.Contains(next, "replace all default rules") {
-		t.Fatal("legacy-only detector did not explain the missing full-policy baseline", next)
+	if next := read()["next"].(string); !strings.Contains(next, "replace all default rules") || !strings.Contains(next, "Rerun setup") {
+		t.Fatal("legacy-only detector did not explain the verified copy", next)
+	}
+	desktop := filepath.Join(filepath.Dir(path), "models_cache.codex_work_desktop.json")
+	resetFixture(t, desktop, strings.Replace(resetContents(t, catalog), "Keep the host", "Different", 1))
+	if next := read()["next"].(string); strings.Contains(next, "Rerun setup") || !strings.Contains(next, "matching verified reviewer rules") {
+		t.Fatal("Doctor offered setup with conflicting reviewer catalogs", next)
 	}
 	events := filepath.Join(t.TempDir(), "events.jsonl")
 	if err := watching.Write(events, map[string]any{"method": "item/autoApprovalReview/completed", "params": map[string]any{

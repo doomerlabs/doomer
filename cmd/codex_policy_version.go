@@ -139,12 +139,21 @@ func inspectCurrentCodexPolicy(p *codexReviewPolicy, data []byte, consent manage
 	} else if path != "" {
 		return block("Ask your Codex administrator to check managed Auto-review settings (guardian_policy_config or guardian_extra_policy) at " + path + ".")
 	}
-	if override := codexPolicyOverride(p.ConfigPath); override != "" {
+	if override := codexPolicyOverride(p.ConfigPath, strings.TrimSpace(policy) == ""); override != "" {
 		return block("Check the policy source in Codex /debug-config. Reconcile the Auto-review override in " + override + " before updating this profile.")
 	}
 	ownedTemplate := template != "" && codexTemplateMarkerOffset(data, template) >= 0
 	if template != "" && !ownedTemplate {
 		return block("Ask the owner of experimental_policy_template in " + p.ConfigPath + " to reconcile the custom instructions with the active full Auto-review policy.")
+	}
+
+	// A blank policy inherits Codex's rules. Never turn an ignored legacy
+	// supplement (or a Doomer authorization alone) into the full policy.
+	if strings.TrimSpace(policy) == "" && !customCodexCatalog(data) {
+		if baseline := verifiedCodexDefault(p.ConfigPath, p.CodexVersion); baseline != "" {
+			policy = baseline
+			p.DefaultPolicySHA256 = codexTemplateDigest(policy)
+		}
 	}
 
 	// Existing known Doomer text cannot count as a security baseline.
@@ -159,6 +168,9 @@ func inspectCurrentCodexPolicy(p *codexReviewPolicy, data []byte, consent manage
 	if merged != policy {
 		out, err = patchCodexAutoReviewString(out, codexPolicyCurrent, merged)
 	}
+	if err == nil && p.DefaultPolicySHA256 != "" {
+		out = markCodexSetting(out, codexDefaultMarker+p.DefaultPolicySHA256)
+	}
 	if err == nil && remaining != legacy {
 		out, err = editCodexAutoReviewString(out, codexPolicyLegacy, remaining, remaining == "")
 	}
@@ -171,7 +183,13 @@ func inspectCurrentCodexPolicy(p *codexReviewPolicy, data []byte, consent manage
 	if err != nil {
 		return block("Use explicit Auto-review string settings in " + p.ConfigPath + " and rerun the installer.")
 	}
+	if len(out) > maxCodexConfigBytes {
+		return block("The proposed Auto-review settings would make config.toml exceed 4 MiB. Reduce the file size before retrying.")
+	}
 	p.Changes[0] = "Append the scope shown to the existing full auto_review.policy in this profile. Preserve existing policy instructions and unrelated settings, and back up config.toml. Use Codex /debug-config to confirm this is the effective policy source and no managed Guardian policy overrides it before approving."
+	if p.DefaultPolicySHA256 != "" {
+		p.Changes[0] = "Back up config.toml and copy the verified Codex " + p.CodexVersion + " default reviewer policy into auto_review.policy (SHA-256 " + p.DefaultPolicySHA256 + "). Append only the Doomer scope shown. This local copy replaces automatic updates to the default rules. Check /debug-config for overrides before approving."
+	}
 	if remaining != legacy {
 		p.Changes = append(p.Changes, "Remove recognized legacy Doomer authorization for this scope from auto_review.extra_policy.")
 	}
@@ -193,12 +211,12 @@ func codexMissingPolicyGuidance(version, config string, legacy bool) string {
 	if legacy {
 		reason += " It ignores the legacy extra_policy and experimental_policy_template settings."
 	}
-	return reason + " Doomer left " + config + " unchanged. Check /debug-config before supplying a full effective Auto-review policy, or ask your administrator about a scoped guardian_extra_policy."
+	return reason + " Doomer left " + config + " unchanged. Open Codex in this profile to refresh its model catalog and retry setup. If the default cannot be verified, check /debug-config before supplying a full effective Auto-review policy, or ask your administrator about a scoped guardian_extra_policy."
 }
 
 // A named or checkout configuration can shadow the home policy. The installer
 // has no session flags from which to infer which override the user selected.
-func codexPolicyOverride(config string) string {
+func codexPolicyOverride(config string, checkCatalog bool) string {
 	paths, _ := filepath.Glob(filepath.Join(filepath.Dir(config), "*.config.toml"))
 	if directory, err := os.Getwd(); err == nil {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -226,7 +244,7 @@ func codexPolicyOverride(config string) string {
 	}
 	for _, path := range paths {
 		data, err := readDoctorCodexConfig(path)
-		if err != nil {
+		if err != nil || checkCatalog && customCodexCatalog(data) {
 			return path
 		}
 		for _, key := range []string{codexPolicyCurrent, codexPolicyLegacy, codexPolicyTemplate} {

@@ -87,7 +87,7 @@ func removeNodeCodexPolicies(c *cobra.Command, state agentHookState, preserve []
 			}
 			preserved = preserved || strings.Contains(stripped, "Doomer repository review authorization\n")
 			if stripped != policy {
-				out, err = editCodexAutoReviewString(out, key, stripped, stripped == "")
+				out, err = writeRemainingCodexPolicy(out, key, stripped)
 				if err != nil {
 					return nil, err
 				}

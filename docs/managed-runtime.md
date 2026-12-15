@@ -182,16 +182,27 @@ default policy. These versions ignore the old `extra_policy` and
 `experimental_policy_template` settings. A saved upload grant and a trusted
 hook can both be valid while Codex still declines a submission.
 
-Doomer proposes a migration only when a full local policy already exists.
-Otherwise it leaves the defaults intact and reports the reason for the block
-in that profile. Check `/debug-config` in the affected session for the policy
-source. On SSH, check the remote Codex installation. For managed deployments,
+Doomer appends the scoped rule to an existing full local policy and preserves
+custom rules. When the local policy is absent or blank, setup can offer to copy
+the full [Codex default](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/prompts/templates/guardian/policy.md)
+and add that rule. At least one catalog in the profile must match the detected
+Codex version. The CLI and desktop catalogs must agree on a single
+`codex-auto-review` policy matching the SHA-256 pinned by Doomer. Setup verifies the proposed
+change again before writing. Missing or conflicting defaults leave settings
+untouched. Open Codex in the affected profile to refresh the catalog, then
+retry setup.
+
+**A local copy stops automatic updates to the default rules.** Uninstall and
+reset return to inherited defaults when the last Doomer rule is removed and
+the copy is unchanged. They preserve edits and pre-existing custom policies.
+Check `/debug-config` in the affected session for the policy source. On SSH,
+check the remote Codex installation. For managed deployments,
 ask the administrator to review the scoped authorization. Codex
 [0.175](https://github.com/openai/codex/blob/rust-v0.175.0/codex-rs/core/src/config/guardian_policy.rs),
 [0.176](https://github.com/openai/codex/blob/rust-v0.176.0/codex-rs/core/src/config/guardian_policy.rs)
 and [0.177.3](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/core/src/config/guardian_policy.rs)
 read `guardian_extra_policy` from managed requirements. Doomer never writes
-those requirements or copies a model's cached rules into a local policy.
+those requirements.
 
 Quick review reports distinguish the saved upload grant from the inputs
 sent for review. The current Codex proposal covers `watch hypotheses` for
