@@ -356,10 +356,12 @@ func runAgentWatchHook(c *cobra.Command, home, agent string, event ...string) (m
 				}
 			}
 			feedback := codexStopFeedback(result, input.StopActive)
-			// finish keeps the watcher alive for outstanding handoffs. A denied
-			// submission never reaches it, so cancel all remaining work for this
-			// turn, including any revisions queued behind that assessment.
-			if feedback["decision"] != "block" && (len(result.HypothesisRequests) != 0 || report.Unanswered != 0 || report.NoticesPending) {
+			// Current workers close the turn themselves when a handoff is
+			// pending. Close any listener retained for a finding or receipt,
+			// including an incomplete continuation from an older worker.
+			if !result.WatcherClosed && feedback["decision"] != "block" &&
+				(len(result.HypothesisRequests) != 0 || report.Unanswered != 0 ||
+					(report.NoticesPending && !result.ReviewPending) || (input.StopActive && !report.Complete)) {
 				if _, err := livewatch.Call(ctx, id.Key(), "cancel"); err != nil {
 					return empty, err
 				}

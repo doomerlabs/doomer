@@ -181,6 +181,9 @@ func TestCodexQuickPolicyRequiresReviewedFullPolicy(t *testing.T) {
 	// A review of an earlier command scope must not silently approve a new one.
 	command := codexCurrentPolicyText(proposedCodexReviewPolicy(consent).ExtraPolicy, mustExecutable(), path)
 	previous := strings.Replace(command, codexAssessmentInstructions, "", 1)
+	if previous == command || strings.Contains(previous, codexAssessmentInstructions) {
+		t.Fatal("expected exactly one new assessment instruction block in the current scope")
+	}
 	data, err := patchCodexAutoReviewString(legacy, codexPolicyCurrent, base+previous)
 	if err != nil {
 		t.Fatal(err)

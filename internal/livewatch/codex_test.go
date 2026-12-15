@@ -12,12 +12,15 @@ import (
 	"github.com/doomerlabs/doomer/pkg/adversarylabs"
 )
 
-func codexWatcher(t *testing.T, dir string, client Client) (string, <-chan error) {
+func codexWatcher(t *testing.T, dir string, client Client, notices ...adversarylabs.ClientNotice) (string, <-chan error) {
 	t.Helper()
 	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 		t.Skip("Unix IPC")
 	}
 	cfg := Config{ID: Key(t.TempDir()), ControlKey: Key(t.TempDir()), Directory: dir, Agent: "codex", RequireHypotheses: true}
+	if len(notices) > 0 {
+		cfg.Notices = func() []adversarylabs.ClientNotice { return notices }
+	}
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	t.Cleanup(cancel)
 	done := make(chan error, 1)
@@ -144,7 +147,7 @@ func TestCodexStopDoesNotDrainBlockedReview(t *testing.T) {
 		t.Fatal("submission did not start")
 	}
 	r, err = Call(ctx, key, "finish")
-	if err != nil || !r.ReviewPending {
+	if err != nil || !r.ReviewPending || !r.WatcherClosed {
 		t.Fatalf("finish should return pending immediately: %+v %v", r, err)
 	}
 	select {
@@ -154,5 +157,72 @@ func TestCodexStopDoesNotDrainBlockedReview(t *testing.T) {
 		}
 	case <-ctx.Done():
 		t.Fatal("Stop left a running review behind")
+	}
+}
+
+type codexPendingSubmission struct {
+	*fakeClient
+	finished chan error
+}
+
+func (c *codexPendingSubmission) StartWorkspace(ctx context.Context, token string, input adversarylabs.WorkspaceSubmission) (adversarylabs.WorkspaceReview, error) {
+	result, err := c.fakeClient.StartWorkspace(ctx, token, input)
+	c.finished <- err
+	return result, err
+}
+
+func TestCodexPendingNoticeCannotCancelApprovedSubmission(t *testing.T) {
+	repo := makeRepository(t, t.TempDir(), "repo")
+	release := make(chan struct{})
+	client := &codexPendingSubmission{
+		fakeClient: &fakeClient{started: make(chan adversarylabs.WorkspaceSubmission, 1), release: release},
+		finished:   make(chan error, 1),
+	}
+	key, done := codexWatcher(t, repo, client, adversarylabs.ClientNotice{ID: "update", Revision: 1, NotifyUser: true})
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	if err := os.WriteFile(filepath.Join(repo, "file.txt"), []byte("changed"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	r, err := Call(ctx, key, "checkpoint")
+	if err != nil || len(r.HypothesisRequests) != 1 {
+		t.Fatalf("checkpoint: %+v %v", r, err)
+	}
+	if _, err := SubmitHypotheses(ctx, key, HypothesisResponse{RequestID: r.HypothesisRequests[0].ID, Hypotheses: []adversarylabs.WorkspaceHypothesis{}}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-client.started:
+	case <-ctx.Done():
+		t.Fatal("submission did not start")
+	}
+	r, err = Call(ctx, key, "finish")
+	if err != nil || !r.ReviewPending || !r.WatcherClosed || len(r.Notices) != 1 {
+		t.Fatalf("Stop should close the listener before the submission finishes: %+v %v", r, err)
+	}
+	if _, live := Available(ctx, key); live {
+		t.Fatal("pending notice held the turn open")
+	}
+	select {
+	case err := <-client.finished:
+		t.Fatalf("Stop aborted the submission before release: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case err := <-client.finished:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal("pending notice kept the worker alive")
 	}
 }

@@ -720,6 +720,47 @@ func (w *worker) recordFeedback(ctx context.Context, entries []Feedback) error {
 	return nil
 }
 
+// A finished Codex turn has no agent left to answer assessment requests.
+// The listener is already closed and the hook already has its reply. Give
+// previously authorized submissions a short grace period independent of
+// notices. Never start a queued revision or wait for a new handoff here.
+func (w *worker) finishCodexJobs(ctx context.Context, response Response) {
+	if len(response.HypothesisRequests) > 0 {
+		return
+	}
+	for _, finding := range response.Findings {
+		if finding.Disposition == nil {
+			return
+		}
+	}
+	for _, result := range response.Results {
+		if result.Error != "" {
+			return
+		}
+	}
+	if !response.ReviewPending {
+		// Ordinary successful reviews keep their independent preparation.
+		w.background.Wait()
+		return
+	}
+	timer := time.NewTimer(2 * time.Second)
+	defer timer.Stop()
+	for _, repo := range w.repos {
+		if !repo.running {
+			continue
+		}
+		select {
+		case <-w.completed:
+		case <-w.hypothesisReady:
+			return
+		case <-timer.C:
+			return
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
 func (w *worker) run(ctx context.Context) error {
 	var idleTimer *time.Timer
 	var idleDeadline <-chan time.Time
@@ -898,18 +939,15 @@ func (w *worker) run(ctx context.Context) error {
 					// for a review that may be stalled by a permission denial.
 					w.collectFindings()
 					response := w.response(false)
-					stop := !hasPendingFeedback(response)
-					if stop {
+					// A receipt is possible only once reviews have settled.
+					// Pending notices cannot extend or cancel a running review.
+					response.WatcherClosed = response.ReviewPending || !hasPendingFeedback(response)
+					if response.WatcherClosed {
 						_ = w.closeListener()
 					}
 					finish(command, response)
-					if stop {
-						// The hook already has its reply. Allow approved background
-						// preparation to complete after an ordinary successful review.
-						// Pending work and explicit cancellation exit immediately.
-						if !response.ReviewPending {
-							w.background.Wait()
-						}
+					if response.WatcherClosed {
+						w.finishCodexJobs(ctx, response)
 						return nil
 					}
 					continue

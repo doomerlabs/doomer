@@ -99,6 +99,7 @@ type Finding struct {
 }
 
 type Response struct {
+	WatcherClosed       bool                `json:"watcher_closed,omitempty"`
 	Agent               string              `json:"agent,omitempty"`
 	ReviewPending       bool                `json:"review_pending,omitempty"`
 	OtherReviewPending  bool                `json:"other_review_pending,omitempty"`

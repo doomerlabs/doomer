@@ -123,15 +123,18 @@ lasts until it stops; other concurrent sessions are unaffected.
 After recording decisions, the agent runs `watch results` again to check any
 resulting edits. The command returns counts, fixes, deferred concerns, and the
 latest review link for each repository without stopping watch. Codex Quick
-reuses a completed review when both the snapshot and latest edit diff are
-unchanged. Triage can send the diff and task context under the saved upload
-grant. Full repository preparation waits for an accepted assessment.
+reuses the last completed review only in that turn and checkout when both
+the full target tree and latest edit diff are unchanged. A checkpoint after
+a revert clears that result. Each new turn starts with an empty review history.
+Triage can send the diff and task context under the saved upload grant.
+Full repository preparation waits for an accepted assessment.
 
 If Codex denies a review command, end review handling and mention the gap in
-the task answer. Stop closes the turn's watcher and cancels unfinished work
-without reopening the answer or replaying findings. An unanswered finding
-can produce a nonblocking warning. A separate blocking service advisory may
-request one follow-up after a completed review.
+the task answer. Stop closes the turn's watcher without reopening the answer
+or replaying findings. It cancels unanswered assessment requests immediately.
+Already submitted work has up to two seconds to settle after the hook replies.
+An unanswered finding can produce a nonblocking warning. A separate blocking service
+advisory may request one follow-up after a completed review.
 Runtime state stays in memory; feedback is stored with the review in Doomer.
 
 The CLI uses the same workspace review API as the Mac app. Without a login,
