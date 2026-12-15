@@ -87,7 +87,10 @@ func codexTemplateDigest(template string) string {
 // Only a standalone TOML comment proves ownership. In particular, marker
 // text in a multiline policy or other string must never be edited.
 func codexTemplateMarkerOffset(data []byte, template string) int {
-	marker := codexTemplateMarker + codexTemplateDigest(template)
+	return codexMarkerOffset(data, codexTemplateMarker+codexTemplateDigest(template))
+}
+
+func codexMarkerOffset(data []byte, marker string) int {
 	p := unstable.Parser{KeepComments: true}
 	p.Reset(data)
 	for p.NextExpression() {
@@ -100,20 +103,28 @@ func codexTemplateMarkerOffset(data []byte, template string) int {
 }
 
 func removeCodexTemplateMarker(data []byte, template string) []byte {
-	if start := codexTemplateMarkerOffset(data, template); start >= 0 {
-		end := start + len(codexTemplateMarker) + sha256.Size*2
+	return removeCodexMarker(data, codexTemplateMarker+codexTemplateDigest(template))
+}
+
+func removeCodexMarker(data []byte, marker string) []byte {
+	if start := codexMarkerOffset(data, marker); start >= 0 {
+		end := start + len(marker)
 		return append(data[:start:start], data[end:]...)
 	}
 	return data
 }
 
 func markCodexReviewerTemplate(data []byte, template string) []byte {
-	if codexTemplateMarkerOffset(data, template) >= 0 {
+	return markCodexSetting(data, codexTemplateMarker+codexTemplateDigest(template))
+}
+
+func markCodexSetting(data []byte, marker string) []byte {
+	if codexMarkerOffset(data, marker) >= 0 {
 		return data
 	}
 	out := data
 	if len(out) > 0 && out[len(out)-1] != '\n' {
 		out = append(out, '\n')
 	}
-	return append(out, []byte(codexTemplateMarker+codexTemplateDigest(template)+"\n")...)
+	return append(out, []byte(marker+"\n")...)
 }

@@ -368,7 +368,7 @@ func (p *resetPlan) discoverAgent(agent, home string) {
 		}
 		remaining, n := resetRemovePolicies(policy)
 		if n > 0 {
-			out, err = editCodexAutoReviewString(out, key, remaining, remaining == "")
+			out, err = writeRemainingCodexPolicy(out, key, remaining)
 			if err != nil {
 				p.problem(agent, file, err)
 				return

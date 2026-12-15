@@ -187,7 +187,7 @@ func collectCodexDoctor(c *cobra.Command, directory, manager, evidence string) (
 		report["next"] = "Paste this prompt in the affected Codex chat."
 		report["session_test_prompt"] = doctor.SessionPrompt
 	case legacyIgnored && strings.TrimSpace(policy) == "":
-		report["next"] = "The old settings have no effect on this release. Keep the default Auto-review rules or ask your administrator about a scoped managed supplement. A local auto_review.policy would replace all default rules."
+		report["next"] = "The old settings have no effect on this release. Open Codex to refresh the model catalog and rerun setup to review a local copy of the verified rules. A local auto_review.policy would replace all default rules and stop automatic updates to them."
 	case legacyIgnored:
 		report["next"] = "Use /debug-config to verify your full local policy, then inspect the scoped Auto-review proposal in the Doomer installer."
 	default:

@@ -16,9 +16,11 @@ import (
 	"github.com/spf13/cobra"
 )
 
+const maxCodexConfigBytes = 4 << 20
+
 func readDoctorCodexConfig(path string) ([]byte, error) {
 	if info, err := os.Lstat(path); err == nil {
-		if !info.Mode().IsRegular() || info.Size() > 4<<20 {
+		if !info.Mode().IsRegular() || info.Size() > maxCodexConfigBytes {
 			return nil, fmt.Errorf("Doctor requires a regular Codex config no larger than 4 MiB")
 		}
 	} else if !os.IsNotExist(err) {
@@ -122,7 +124,7 @@ func restoreDoctorCodexPolicy(c *cobra.Command, root, manager string, target doc
 	store := managed.Store{Root: filepath.Join(dir, "managed")}
 	changed := false
 	err = updateCodexConfig(path, func(data []byte) ([]byte, error) {
-		if len(data) > 4<<20 {
+		if len(data) > maxCodexConfigBytes {
 			return nil, fmt.Errorf("Codex config is too large")
 		}
 		policy, err := codexExtraPolicy(data)

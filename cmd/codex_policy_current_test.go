@@ -248,21 +248,21 @@ func TestCurrentCodexPolicyDistinguishesDefaultHomeFromProjectOverride(t *testin
 	if err := os.WriteFile(other, full, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if got := codexPolicyOverride(path); got != "" {
+	if got := codexPolicyOverride(path, true); got != "" {
 		t.Fatal("default profile unexpectedly blocked an independent profile", got)
 	}
 	trusted := "[projects.'" + home + "']\ntrust_level = 'trusted'\n"
 	if err := os.WriteFile(path, []byte(trusted), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if got := codexPolicyOverride(path); got != other {
+	if got := codexPolicyOverride(path, true); got != other {
 		t.Fatal("missed a trusted project override", got)
 	}
 	if err := os.WriteFile(path, full, 0600); err != nil {
 		t.Fatal(err)
 	}
 	reviewGit(t, home, "init")
-	if got := codexPolicyOverride(path); got != other {
+	if got := codexPolicyOverride(path, true); got != other {
 		t.Fatal("missed a repository policy", got)
 	}
 }

@@ -340,6 +340,9 @@ func npmCodexPermissions(c *cobra.Command, o npmSetupOptions, files []string, st
 			}
 			if decision == "" && o.interactive {
 				fmt.Fprintf(p.output, "Codex can submit assessments and finding decisions within your saved Doomer upload approval. Settings: %s\n", policy.ConfigPath)
+				if policy.DefaultPolicySHA256 != "" {
+					fmt.Fprintln(p.output, "This copies Codex’s verified default review rules into your local policy and adds Doomer. The local copy will no longer receive automatic updates to the default rules.")
+				}
 				decision, err = npmAskPermission(c, p, "Allow Codex to handle Doomer reviews?", "Allow Doomer reviews", policy.ExtraPolicy+"\n"+strings.Join(policy.Changes, "\n"))
 				if err != nil {
 					return err

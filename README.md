@@ -48,9 +48,12 @@ Hooks panel. Check hook trust and any reviewer policy in each affected home.
 
 Upload consent, hook trust and Codex approval are separate. The installer can
 propose a scoped reviewer rule when the host supports it. On Codex versions
-where a local policy replaces the entire default policy, Doomer requires an
-existing full policy before offering an addition. It preserves managed rules
-and saved declines. A review may still be denied by the host.
+where a local policy replaces the entire default policy, Doomer appends its
+rule to your existing full policy. If you use the defaults, it can offer to
+copy the verified default rules from this profile’s Codex catalog first.
+A local copy stops receiving automatic updates to those rules. Review this
+choice before allowing it. Doomer preserves managed rules and saved declines.
+The host can still deny a review.
 
 Use `npx @doomerlabs/doomer@beta doctor` for a readable diagnosis. Structured output
 includes repair actions in `issues`, plus `uploadApproved` and `activation`.

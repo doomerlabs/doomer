@@ -14,19 +14,20 @@ import (
 // A proposal is returned only after verifying the account and its saved grant.
 // Installing it remains a separate user choice, handled by the coding agent.
 type codexReviewPolicy struct {
-	configData     []byte
-	updatedConfig  []byte
-	originalConfig []byte
-	CodexVersion   string   `json:"codex_version,omitempty"`
-	PolicyKey      string   `json:"policy_key,omitempty"`
-	ExtraPolicy    string   `json:"extra_policy"`
-	ConfigPath     string   `json:"config_path,omitempty"`
-	State          string   `json:"state,omitempty"`
-	Changes        []string `json:"changes"`
-	Activation     string   `json:"activation"`
-	Action         string   `json:"action,omitempty"`
-	InstallCommand []string `json:"install_command,omitempty"`
-	DeclineCommand []string `json:"decline_command,omitempty"`
+	configData          []byte
+	updatedConfig       []byte
+	originalConfig      []byte
+	CodexVersion        string   `json:"codex_version,omitempty"`
+	PolicyKey           string   `json:"policy_key,omitempty"`
+	DefaultPolicySHA256 string   `json:"default_policy_sha256,omitempty"`
+	ExtraPolicy         string   `json:"extra_policy"`
+	ConfigPath          string   `json:"config_path,omitempty"`
+	State               string   `json:"state,omitempty"`
+	Changes             []string `json:"changes"`
+	Activation          string   `json:"activation"`
+	Action              string   `json:"action,omitempty"`
+	InstallCommand      []string `json:"install_command,omitempty"`
+	DeclineCommand      []string `json:"decline_command,omitempty"`
 }
 
 // Only an explicit decision suppresses a missing policy. Writing a proposal to
