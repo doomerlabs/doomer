@@ -56,9 +56,10 @@ func TestOnboardResetDiscoversAndPreserves(t *testing.T) {
 	codex := filepath.Join(home, ".codex")
 	extra := filepath.Join(home, "custom-codex")
 	profile := filepath.Join(home, "Library/Application Support/Codex Accounts/profiles/abc/home")
+	workshop := filepath.Join(home, "Library/Application Support/Doomer Developer/desktop/abc/home")
 	claude := filepath.Join(home, ".claude")
 	hooks := `{"unrelated":true,"hooks":{"SessionStart":[{"hooks":[{"command":"'/opt/doomer' agent-hook --managed-task-adapter"},{"command":"echo keep"}]}]}}`
-	for _, dir := range []string{codex, extra, profile} {
+	for _, dir := range []string{codex, extra, profile, workshop} {
 		resetFixture(t, filepath.Join(dir, "hooks.json"), hooks)
 		resetFixture(t, filepath.Join(dir, "auth.json"), "login secret")
 	}
@@ -115,7 +116,7 @@ func TestOnboardResetDiscoversAndPreserves(t *testing.T) {
 			t.Errorf("%s: %s", e.Path, e.Error)
 		}
 	}
-	for _, dir := range []string{codex, extra, profile} {
+	for _, dir := range []string{codex, extra, profile, workshop} {
 		if strings.Contains(resetContents(t, filepath.Join(dir, "hooks.json")), "/opt/doomer") {
 			t.Error("hook remains")
 		}

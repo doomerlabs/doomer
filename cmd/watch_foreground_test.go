@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -127,11 +128,13 @@ func TestWatchConsentTracksUninstallAndAccountRecovery(t *testing.T) {
 	}
 	config := watchConfiguration{ManagerHome: home}
 	config.API, config.Agent, config.Token = server.URL, "codex", "test-token"
-	environment := watchEnvironment{"DOOMER_TOKEN": "test-token"}
+	dir := t.TempDir()
+	t.Setenv("CODEX_HOME", t.TempDir())
+	environment := watchEnvironment{"DOOMER_TOKEN": "test-token", "DOOMER_CONFIG_DIR": dir, "DOOMER_PROFILE": "work"}
 	command := NewRootCommand()
 	command.SetContext(context.Background())
 	read := func() *livewatch.ConsentEvidence {
-		return currentWatchConsent(command, config, environment, "/credentials", "work")
+		return currentWatchConsent(command, config, environment, dir, "work")
 	}
 	if read() != nil {
 		t.Fatal("unverified account emitted consent")
@@ -152,9 +155,15 @@ func TestWatchConsentTracksUninstallAndAccountRecovery(t *testing.T) {
 	config.Token = "doomer_anon_" + strings.Repeat("a", 43)
 	environment["DOOMER_TOKEN"] = config.Token
 	evidence := read()
-	if evidence == nil || evidence.Account != "anonymous:"+watching.Key(config.Token) {
+	if evidence == nil || evidence.Account != "anonymous:"+watching.Key(config.Token) ||
+		evidence.ApprovedAt == nil || !evidence.AllRepositories || len(evidence.RepositoryIdentities) != 0 {
 		t.Fatal("anonymous scope does not match policy", evidence)
 	}
+	environment["DOOMER_PROFILE"] = "other"
+	if read() != nil {
+		t.Fatal("a changed profile retained consent despite the same anonymous identity")
+	}
+	environment["DOOMER_PROFILE"] = "work"
 	raw, _ = json.Marshal(evidence)
 	if strings.Contains(string(raw), config.Token) {
 		t.Fatal("anonymous token disclosed")
@@ -204,5 +213,39 @@ func TestWatchManagedCredentialIgnoresUserOverridesAndFailsClosed(t *testing.T) 
 	}
 	if _, err := agentHookConsent(state, api, "claude", ""); err == nil || !strings.Contains(err.Error(), "outside managed") {
 		t.Fatalf("unselected agent passed managed policy: %v", err)
+	}
+}
+
+func TestCodexQuickConsentIdentifiesApprovedWorktreeAndReviewInputs(t *testing.T) {
+	isolate(t)
+	repo := newWatchTestRepo(t)
+	worktree := filepath.Join(t.TempDir(), "linked")
+	reviewGit(t, repo, "worktree", "add", "--detach", worktree)
+	home, dir := t.TempDir(), t.TempDir()
+	api := "https://example.test/api"
+	approved := time.Now().UTC()
+	state := agentHookState{API: api, Grants: []agentUploadGrant{{API: api, Agents: []string{"codex"}, Repo: worktree, ApprovedAt: approved}}}
+	if err := watching.Write(filepath.Join(home, "state.json"), state); err != nil {
+		t.Fatal(err)
+	}
+	config := watchConfiguration{ManagerHome: home}
+	config.Agent, config.API, config.RequireHypotheses = "codex", api, true
+	config.Token = "doomer_anon_" + strings.Repeat("a", 43)
+	env := watchEnvironment{"DOOMER_TOKEN": config.Token, "DOOMER_CONFIG_DIR": dir}
+	command := NewRootCommand()
+	command.SetContext(t.Context())
+	got := currentWatchConsent(command, config, env, dir, "default")
+	if got == nil || got.AllRepositories || !slices.Equal(got.Repositories, []string{worktree}) ||
+		got.RepositoryIdentities[worktree] != filepath.Join(repo, ".git") || got.ApprovedAt == nil || !got.ApprovedAt.Equal(approved) ||
+		got.CodexConfig != filepath.Join(os.Getenv("CODEX_HOME"), "config.toml") || got.Executable != mustExecutable() {
+		t.Fatal("watch consent differs from the scoped reviewer proposal", got)
+	}
+	if !slices.Contains(got.ReviewInputs, "assessments") || !slices.Contains(got.ReviewInputs, "hypotheses") ||
+		!slices.Equal(got.Includes, []string{"repository_snapshots", "task_context", "finding_responses"}) {
+		t.Fatal("Quick review inputs must be explicit and separate from the existing upload grant", got)
+	}
+	env["DOOMER_CONFIG_DIR"] = t.TempDir()
+	if currentWatchConsent(command, config, env, dir, "default") != nil {
+		t.Fatal("credential directory changed while a scoped watch was running")
 	}
 }

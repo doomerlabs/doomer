@@ -41,8 +41,16 @@ func TestHookContextRegistersOutsideRepositoriesForBothAgents(t *testing.T) {
 	for _, agent := range []string{"codex", "claude"} {
 		output := watchAgentContextForAgent(strings.Repeat("a", 64), agent, "/workspace")
 		text := output["hookSpecificOutput"].(map[string]any)["additionalContext"].(string)
-		if !strings.Contains(text, `Watch root: "/workspace"`) || !strings.Contains(text, "Do not run watch add for directories inside that watched tree") {
-			t.Fatalf("ambiguous nested-repository scope: %s", text)
+		if !strings.Contains(text, `Watch root: "/workspace"`) {
+			t.Fatalf("missing root for %s: %s", agent, text)
+		}
+		if agent == "codex" {
+			if strings.Contains(text, "Do not run watch add") || strings.Contains(text, "discovers every repository") ||
+				!strings.Contains(text, "including nested worktrees") || !strings.Contains(text, "registration of that specific checkout") {
+				t.Fatalf("ambiguous Codex registration scope: %s", text)
+			}
+		} else if !strings.Contains(text, "Do not run watch add for directories inside that watched tree") {
+			t.Fatalf("lost recursive discovery for %s: %s", agent, text)
 		}
 		if !strings.Contains(text, "watch add /absolute/path/to/repository --control "+strings.Repeat("a", 64)) {
 			t.Fatalf("missing explicit watcher registration for %s: %s", agent, text)

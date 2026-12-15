@@ -66,7 +66,7 @@ func TestQuickCompletesWhileFullUploadIsBlocked(t *testing.T) {
 	snapshot := sourcesnapshot.Capture{Bytes: raw}
 	client := &blockedFullUploadClient{release: make(chan struct{}), blocked: make(chan struct{}, 1)}
 	w := &worker{cfg: Config{}, client: client, allowed: func(context.Context, string) bool { return true }, prepareSlots: make(chan struct{}, 1)}
-	w.prepareInBackground(repo, snapshot)
+	w.prepareInBackground(t.Context(), repo, snapshot)
 	select {
 	case <-client.blocked:
 	case <-time.After(time.Second):

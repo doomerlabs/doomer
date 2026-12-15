@@ -23,7 +23,7 @@ type npmSettings struct {
 	owner     string
 }
 
-func npmAgentSettings(o npmSetupOptions, selected []string) (npmSettings, error) {
+func npmAgentSettings(state npmSetupState, selected []string) (npmSettings, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return npmSettings{}, err
@@ -76,40 +76,12 @@ func npmAgentSettings(o npmSetupOptions, selected []string) (npmSettings, error)
 	if !slices.Contains(selected, "codex") {
 		return s, nil
 	}
-	candidates := []string{filepath.Join(home, ".codex", "hooks.json")}
-	root := filepath.Join(home, "Library", "Application Support", "Codex Accounts", "profiles")
-	entries, err := os.ReadDir(root)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	var recorded []string
+	if err := state.get("hookFiles", &recorded); err != nil {
 		return s, err
 	}
-	for _, entry := range entries {
-		if entry.IsDir() {
-			candidates = append(candidates, filepath.Join(root, entry.Name(), "home", "hooks.json"))
-		}
-	}
-	for _, file := range candidates {
-		if slices.Contains(s.files["codex"], file) {
-			continue
-		}
-		info, err := os.Lstat(file)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return s, err
-		}
-		if !info.Mode().IsRegular() {
-			continue
-		}
-		data, err := os.ReadFile(file)
-		if err != nil {
-			return s, err
-		}
-		if strings.Contains(string(data), s.owner) || strings.Contains(string(data), "--managed-task-adapter") {
-			s.files["codex"] = append(s.files["codex"], file)
-		}
-	}
-	return s, nil
+	s.files["codex"], err = npmCodexHookFiles(home, codex, owner, recorded)
+	return s, err
 }
 
 func (s npmSettings) skillPresent() bool {
@@ -146,6 +118,11 @@ func (s npmSettings) useRecordedProfiles(state npmSetupState, agent string, matc
 type npmJSONObject = map[string]any
 
 func npmReadSettings(path string) (npmJSONObject, []byte, error) {
+	if filepath.Base(path) == "hooks.json" {
+		if err := requireRegularHookFile(path); err != nil {
+			return nil, nil, err
+		}
+	}
 	before, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return npmJSONObject{}, nil, nil

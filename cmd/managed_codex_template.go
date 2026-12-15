@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -9,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/pelletier/go-toml/v2/unstable"
 )
 
 const codexExtraPolicySlot = "{{ extra_policy }}"
@@ -21,7 +22,7 @@ func codexReviewerTemplateRepair(configPath string, data []byte) (string, error)
 	if err != nil {
 		return "", err
 	}
-	managed := current != "" && bytes.Contains(data, []byte(codexTemplateMarker+codexTemplateDigest(current)))
+	managed := current != "" && codexTemplateMarkerOffset(data, current) >= 0
 	if current != "" && !managed {
 		if !strings.Contains(current, codexExtraPolicySlot) {
 			return "", fmt.Errorf("custom Codex reviewer template does not expose extra_policy; preserve it and request a scoped template repair")
@@ -83,15 +84,34 @@ func codexTemplateDigest(template string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func markCodexReviewerTemplate(data []byte, template string) []byte {
-	lines := bytes.Split(data, []byte("\n"))
-	kept := lines[:0]
-	for _, line := range lines {
-		if !bytes.HasPrefix(line, []byte(codexTemplateMarker)) {
-			kept = append(kept, line)
+// Only a standalone TOML comment proves ownership. In particular, marker
+// text in a multiline policy or other string must never be edited.
+func codexTemplateMarkerOffset(data []byte, template string) int {
+	marker := codexTemplateMarker + codexTemplateDigest(template)
+	p := unstable.Parser{KeepComments: true}
+	p.Reset(data)
+	for p.NextExpression() {
+		n := p.Expression()
+		if n.Kind == unstable.Comment && string(n.Data) == marker {
+			return int(n.Raw.Offset)
 		}
 	}
-	out := bytes.Join(kept, []byte("\n"))
+	return -1
+}
+
+func removeCodexTemplateMarker(data []byte, template string) []byte {
+	if start := codexTemplateMarkerOffset(data, template); start >= 0 {
+		end := start + len(codexTemplateMarker) + sha256.Size*2
+		return append(data[:start:start], data[end:]...)
+	}
+	return data
+}
+
+func markCodexReviewerTemplate(data []byte, template string) []byte {
+	if codexTemplateMarkerOffset(data, template) >= 0 {
+		return data
+	}
+	out := data
 	if len(out) > 0 && out[len(out)-1] != '\n' {
 		out = append(out, '\n')
 	}

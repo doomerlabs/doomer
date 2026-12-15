@@ -14,18 +14,25 @@ import (
 
 func Key(value string) string { sum := sha256.Sum256([]byte(value)); return hex.EncodeToString(sum[:]) }
 
-// Config describes one watch invocation. Its caller controls when it stops.
+// ConsentEvidence describes the verified upload grant separately from the
+// inputs to the requested review. Host approval is checked independently.
 type ConsentEvidence struct {
-	Account             string   `json:"account"`
-	Service             string   `json:"service"`
-	Profile             string   `json:"profile"`
-	CredentialDirectory string   `json:"credential_directory"`
-	Agent               string   `json:"agent"`
-	AllRepositories     bool     `json:"all_repositories"`
-	Repositories        []string `json:"repositories,omitempty"`
-	Includes            []string `json:"includes"`
+	Account              string            `json:"account"`
+	Service              string            `json:"service"`
+	Profile              string            `json:"profile"`
+	CredentialDirectory  string            `json:"credential_directory"`
+	Agent                string            `json:"agent"`
+	AllRepositories      bool              `json:"all_repositories"`
+	Repositories         []string          `json:"repositories,omitempty"`
+	RepositoryIdentities map[string]string `json:"repository_identities,omitempty"`
+	ApprovedAt           *time.Time        `json:"approved_at,omitempty"`
+	CodexConfig          string            `json:"codex_config,omitempty"`
+	Executable           string            `json:"executable,omitempty"`
+	Includes             []string          `json:"includes"`
+	ReviewInputs         []string          `json:"review_inputs,omitempty"`
 }
 
+// Config describes one watch invocation. Its caller controls when it stops.
 type Config struct {
 	lifecycle    *reviewLifecycle
 	editBaseline map[string]initialFile

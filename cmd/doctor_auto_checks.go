@@ -334,7 +334,7 @@ func printDoctorAutoChecks(c *cobra.Command, checks []string) {
 		"setup_agent_permissions_unknown":                       "Agent permissions: could not verify this profile's Doomer review permissions.",
 		"setup_agent_permissions_local_unverified":              "Agent permissions: saved Doomer rules are present locally. Check the Auto-review setting for this unsupported Codex version.",
 		"setup_agent_permissions_version_detection_failed":      "Agent permissions: saved Doomer rules are present locally. Run codex --version for this profile to check why version detection failed.",
-		"setup_agent_permissions_managed":                       "Agent permissions: ask your Codex administrator to inspect the active guardian_policy_config.",
+		"setup_agent_permissions_managed":                       "Agent permissions: ask your Codex administrator to inspect guardian_policy_config and guardian_extra_policy.",
 		"setup_agent_permissions_requirements_unreadable":       "Agent permissions: ask your Codex administrator to check unreadable or malformed requirements before making a local policy change.",
 		"setup_agent_permissions_saved_requirements_unreadable": "Agent permissions: saved Doomer rules are present locally. Ask your Codex administrator to check unreadable or malformed requirements before making a local policy change.",
 		"setup_auth_ready":                                      "Authentication: account accepted by the configured service.",

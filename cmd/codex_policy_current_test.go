@@ -12,6 +12,7 @@ import (
 
 	"github.com/doomerlabs/doomer/internal/doctor"
 	"github.com/doomerlabs/doomer/internal/livewatch"
+	"github.com/doomerlabs/doomer/internal/managed"
 	watching "github.com/doomerlabs/doomer/internal/watch"
 )
 
@@ -114,7 +115,7 @@ func TestCurrentCodexPolicyFixtures(t *testing.T) {
 			if err != nil || policy != base+proposal.ExtraPolicy || !bytes.Contains(after, []byte("# Keep this trailing comment.")) || !bytes.Contains(after, []byte("timeout_ms = 25000")) {
 				t.Fatal("full policy or unrelated TOML changed", err)
 			}
-			if bytes.Contains(after, []byte(codexPolicyTemplate+" =")) || bytes.Contains(after, []byte(codexPolicyLegacy+" =")) != scenario.custom {
+			if bytes.Contains(after, []byte(codexTemplateMarker)) || bytes.Contains(after, []byte(codexPolicyTemplate+" =")) || bytes.Contains(after, []byte(codexPolicyLegacy+" =")) != scenario.custom {
 				t.Fatal("legacy settings not migrated correctly")
 			}
 			if scenario.custom {
@@ -140,6 +141,126 @@ func TestCurrentCodexPolicyFixtures(t *testing.T) {
 				t.Fatal("backup did not preserve exact previous bytes")
 			}
 		})
+	}
+}
+
+func TestCodexQuickPolicyRequiresReviewedFullPolicy(t *testing.T) {
+	path, full := currentCodexFixture(t)
+	consent := managedConsentEvidence{Account: "fixture", Agent: "codex", Service: "https://example.test/api", Profile: "default", AllRepositories: true}
+	base, _ := codexAutoReviewString(full, codexPolicyCurrent)
+	legacy, err := patchCodexExtraPolicy(nil, proposedCodexReviewPolicy(consent).ExtraPolicy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := "{{ tenant_policy_config }}\n{{ extra_policy }}\n"
+	legacy, err = patchCodexAutoReviewString(legacy, codexPolicyTemplate, template)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy = markCodexReviewerTemplate(legacy, template)
+	if err := os.WriteFile(path, legacy, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, version := range []string{"0.175.0", "0.176.0", "0.177.3"} {
+		detectedCodexVersion = func(context.Context) string { return version }
+		proposal, _, err := inspectCodexReviewPolicy(consent)
+		if err != nil || proposal.PolicyKey != codexPolicyCurrent || proposal.State != "blocked" || len(proposal.Changes) != 0 ||
+			!strings.Contains(proposal.Action, "ignores the legacy extra_policy") || !strings.Contains(proposal.Action, "guardian_extra_policy") {
+			t.Fatalf("expected legacy settings warning on %s: %+v %v", version, proposal, err)
+		}
+		if err := applyReviewedCodexPolicy(t.Context(), proposal, consent); err == nil {
+			t.Fatal("replaced the default policy")
+		}
+	}
+	if after, _ := os.ReadFile(path); !bytes.Equal(after, legacy) {
+		t.Fatal("changed the legacy profile without a full local policy")
+	}
+	if codexPolicyKey("0.178.0") != "" || codexPolicyKey("0.177.0-alpha.1") != "" {
+		t.Fatal("unverified Codex versions must fail closed")
+	}
+	// A review of an earlier command scope must not silently approve a new one.
+	command := codexCurrentPolicyText(proposedCodexReviewPolicy(consent).ExtraPolicy, mustExecutable(), path)
+	previous := strings.Replace(command, codexAssessmentInstructions, "", 1)
+	data, err := patchCodexAutoReviewString(legacy, codexPolicyCurrent, base+previous)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	proposal, _, err := inspectCodexReviewPolicy(consent)
+	if err != nil || proposal.State != "migration_required" || proposal.Activation != "unverified" || !strings.Contains(proposal.ExtraPolicy, "watch hypotheses") {
+		t.Fatal(proposal, err)
+	}
+	store := managed.Store{Root: t.TempDir()}
+	old := *proposal
+	old.ExtraPolicy = previous
+	if err := declineCodexReviewPolicy(store, &old); err != nil {
+		t.Fatal(err)
+	}
+	if declined, err := codexReviewPolicyDeclined(store, proposal); err != nil || !declined {
+		t.Fatal("lost previous explicit refusal", err)
+	}
+	if before, _ := os.ReadFile(path); !bytes.Equal(before, data) {
+		t.Fatal("inspection or decline changed policy")
+	}
+	if got, err := codexAutoReviewString(proposal.updatedConfig, codexPolicyCurrent); err != nil || got != base+command {
+		t.Fatal("proposal must preserve all baseline rules and replace only known scope", err)
+	}
+}
+
+func TestCurrentCodexPolicyPreservesManagedSupplementAndCustomTemplate(t *testing.T) {
+	path, data := currentCodexFixture(t)
+	detectedCodexVersion = func(context.Context) string { return "0.177.3" }
+	template := "user-owned {{ extra_policy }}"
+	// Marker text inside a multiline string must never confer ownership.
+	data = append(data, []byte("description = '''\n"+codexTemplateMarker+codexTemplateDigest(template)+"\n'''\n")...)
+	custom, err := patchCodexAutoReviewString(data, codexPolicyTemplate, template)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := codexReviewPolicyConfig(path, custom, managedConsentEvidence{}); err == nil || !strings.Contains(err.Error(), "custom instructions") {
+		t.Fatal("accepted embedded marker", err)
+	}
+	if err := os.WriteFile(filepath.Join(filepath.Dir(path), "requirements.toml"), []byte("guardian_extra_policy = 'additional restrictions'\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := codexReviewPolicyConfig(path, data, managedConsentEvidence{}); err == nil || !strings.Contains(err.Error(), "guardian_extra_policy") {
+		t.Fatal("ignored managed supplement", err)
+	}
+}
+
+func TestCurrentCodexPolicyDistinguishesDefaultHomeFromProjectOverride(t *testing.T) {
+	path, full := currentCodexFixture(t)
+	home, err := filepath.EvalSymlinks(os.Getenv("HOME"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("USERPROFILE", home)
+	t.Chdir(home)
+	other := filepath.Join(home, ".codex", "config.toml")
+	if err := os.MkdirAll(filepath.Dir(other), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(other, full, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := codexPolicyOverride(path); got != "" {
+		t.Fatal("default profile unexpectedly blocked an independent profile", got)
+	}
+	trusted := "[projects.'" + home + "']\ntrust_level = 'trusted'\n"
+	if err := os.WriteFile(path, []byte(trusted), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := codexPolicyOverride(path); got != other {
+		t.Fatal("missed a trusted project override", got)
+	}
+	if err := os.WriteFile(path, full, 0600); err != nil {
+		t.Fatal(err)
+	}
+	reviewGit(t, home, "init")
+	if got := codexPolicyOverride(path); got != other {
+		t.Fatal("missed a repository policy", got)
 	}
 }
 
@@ -194,10 +315,14 @@ func TestCurrentCodexDoctorApprovalEvidence(t *testing.T) {
 		return report.Codex
 	}
 	status := read()
-	if status["hook_installed"] != true || status["hook_run"] != "unverified" || status["session_test_prompt"] != doctor.SessionPrompt {
+	if status["hook_installed"] != true || status["hook_run"] != "unverified" || status["session_test_prompt"] != doctor.SessionPrompt ||
+		status["policy_key"] != codexPolicyCurrent || status["legacy_policy_ignored"] != true {
 		t.Fatal(status)
 	}
 	recordCodexDoctorReceipt(t.Context(), manager, root, hookIdentity{Session: "fixture-thread", Turn: "fixture-turn"}, false, false)
+	if next := read()["next"].(string); !strings.Contains(next, "replace all default rules") {
+		t.Fatal("legacy-only detector did not explain the missing full-policy baseline", next)
+	}
 	events := filepath.Join(t.TempDir(), "events.jsonl")
 	if err := watching.Write(events, map[string]any{"method": "item/autoApprovalReview/completed", "params": map[string]any{
 		"threadId": "fixture-thread", "review": map[string]string{"status": "denied", "rationale": "private fixture"},

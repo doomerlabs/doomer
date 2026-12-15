@@ -318,6 +318,13 @@ func TestStopDeadlineCancelsPendingWork(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repo, "file.txt"), []byte("edit\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	// The 50 ms deadline tests cancellation of a pending submission.
+	// Wait for it to start so slow Git discovery cannot consume that budget.
+	select {
+	case <-client.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("submission never started")
+	}
 	result := stopWorker(t, cfg, done)
 	if len(result.Results) != 1 || result.Results[0].Status != "unavailable" {
 		t.Fatalf("expected explicit timeout: %+v", result)
@@ -536,6 +543,9 @@ func TestAgentHypothesesGateSubmissionAndBindSnapshot(t *testing.T) {
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
+	if _, err := AddDirectory(ctx, cfg.ControlKey, repo); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(repo, "file.txt"), []byte("after\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -593,20 +603,26 @@ func TestAgentHypothesesGateSubmissionAndBindSnapshot(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repo, "later.txt"), []byte("edit after checkpoint\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	result, err = Call(ctx, cfg.ControlKey, "finish")
+	result, err = Call(ctx, cfg.ControlKey, "checkpoint")
 	if err != nil || len(result.HypothesisRequests) != 1 {
-		t.Fatalf("Stop did not hand off the later edit: %+v, %v", result, err)
+		t.Fatalf("checkpoint did not hand off the later edit: %+v, %v", result, err)
 	}
 	later := result.HypothesisRequests[0]
 	if later.ID == tasks[0].ID || later.Revision != tasks[0].Revision+1 || !strings.Contains(later.Diff, "+edit after checkpoint\n") {
-		t.Fatalf("Stop handed off the wrong snapshot: %+v", later)
+		t.Fatalf("checkpoint handed off the wrong snapshot: %+v", later)
 	}
 	if _, err := SubmitHypotheses(ctx, cfg.ControlKey, HypothesisResponse{RequestID: later.ID, Hypotheses: []adversarylabs.WorkspaceHypothesis{}}); err != nil {
 		t.Fatal(err)
 	}
-	result, err = Call(ctx, cfg.ControlKey, "finish")
+	result, err = Call(ctx, cfg.ControlKey, "checkpoint")
 	if err != nil || len(result.Results) != 1 || result.Results[0].ID != later.ReviewID || result.Results[0].Status != "ready" {
-		t.Fatalf("Stop did not complete the later review: %+v, %v", result, err)
+		t.Fatalf("checkpoint did not complete the later review: %+v, %v", result, err)
+	}
+	if _, err := Call(ctx, cfg.ControlKey, "finish"); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 	client.mu.Lock()
 	defer client.mu.Unlock()
