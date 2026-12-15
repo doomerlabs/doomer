@@ -220,7 +220,7 @@ func runAgentWatchHook(c *cobra.Command, home, agent string, event ...string) (m
 			}
 		}
 		if agent == "codex" || agent == "copilot" || agent == antigravityAgent {
-			failures := registerAgentEditRepositories(c.Context(), id.Key(), input)
+			failures := registerAgentEditRepositories(c.Context(), id, input)
 			if len(failures) > 0 {
 				message := "Doomer Quick review could not cover these edit targets. " + strings.Join(failures, ", ")
 				if agent == "copilot" || agent == antigravityAgent {
@@ -273,12 +273,23 @@ func runAgentWatchHook(c *cobra.Command, home, agent string, event ...string) (m
 			claim, err := livewatch.Call(ctx, id.Key(), "claim-antigravity-stop")
 			input.StopActive = input.StopActive || err != nil || !claim.Ready
 		}
+		// A failed finish or receipt can leave the worker waiting for a
+		// command Codex will never send. Preserve the error, but still end
+		// this turn without retrying any review or acknowledgement.
+		failedFinish := func(err error) (map[string]any, error) {
+			if agent == "codex" && operation == "finish" {
+				cleanup, done := context.WithTimeout(c.Context(), 2*time.Second)
+				defer done()
+				_, _ = livewatch.Call(cleanup, id.Key(), "cancel")
+			}
+			return empty, err
+		}
 		result, err := livewatch.Call(ctx, id.Key(), operation)
 		if err != nil && agent == antigravityAgent && input.Event == "Stop" {
 			return antigravityStopError("Doomer Quick review was not completed: "+err.Error(), input.StopActive), nil
 		}
 		if err != nil {
-			return empty, err
+			return failedFinish(err)
 		}
 		if operation == "finish" {
 			// The host supplies the actual final assistant message. A tool result
@@ -293,7 +304,7 @@ func runAgentWatchHook(c *cobra.Command, home, agent string, event ...string) (m
 					if notice.NotifyUser && !notice.Blocking && noticeAppearsInReply(notice, input.Message) {
 						result, err = livewatch.RecordNoticeInReply(ctx, id.Key(), notice.ID, notice.Revision)
 						if err != nil {
-							return empty, err
+							return failedFinish(err)
 						}
 						acknowledged = true
 					}
@@ -302,7 +313,7 @@ func runAgentWatchHook(c *cobra.Command, home, agent string, event ...string) (m
 			if acknowledged {
 				result, err = livewatch.Call(ctx, id.Key(), "finish")
 				if err != nil {
-					return empty, err
+					return failedFinish(err)
 				}
 			}
 			if agent == "claude" {
@@ -345,14 +356,12 @@ func runAgentWatchHook(c *cobra.Command, home, agent string, event ...string) (m
 				}
 			}
 			feedback := codexStopFeedback(result, input.StopActive)
-			unansweredWithoutContinuation := report.Unanswered > 0 && feedback["decision"] != "block"
-			noticeWithoutContinuation := report.NoticesPending && feedback["decision"] != "block" && !result.ReviewPending
-			if result.RepeatedStopHandoff && len(result.HypothesisRequests) > 0 && len(feedback) == 0 {
-				if _, err := livewatch.Call(ctx, id.Key(), "cancel-assessment"); err != nil {
-					return empty, err
-				}
-			} else if unansweredWithoutContinuation || noticeWithoutContinuation || (input.StopActive && (!report.Complete || report.NoticesPending) && len(result.HypothesisRequests) == 0) {
-				// End the normal lifecycle without inventing feedback or retrying a denied action.
+			// Current workers close the turn themselves when a handoff is
+			// pending. Close any listener retained for a finding or receipt,
+			// including an incomplete continuation from an older worker.
+			if !result.WatcherClosed && feedback["decision"] != "block" &&
+				(len(result.HypothesisRequests) != 0 || report.Unanswered != 0 ||
+					(report.NoticesPending && !result.ReviewPending) || (input.StopActive && !report.Complete)) {
 				if _, err := livewatch.Call(ctx, id.Key(), "cancel"); err != nil {
 					return empty, err
 				}
@@ -453,7 +462,8 @@ func runAgentWatchHook(c *cobra.Command, home, agent string, event ...string) (m
 
 // Register before the tool runs so the watcher can distinguish this edit from
 // existing changes. A missing watcher or missing consent never blocks editing.
-func registerAgentEditRepositories(ctx context.Context, key string, input watching.HookInput) []string {
+func registerAgentEditRepositories(ctx context.Context, id hookIdentity, input watching.HookInput) []string {
+	key := id.Key()
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	repos := watching.HookEditRepositories(ctx, input)
@@ -466,9 +476,16 @@ func registerAgentEditRepositories(ctx context.Context, key string, input watchi
 	}
 	var failures []string
 	for _, repo := range repos {
-		relative, err := filepath.Rel(current.Directory, repo)
-		if err == nil && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+		// Codex watches each checkout separately. Nested worktrees need
+		// their own baseline even when they are inside the watch root.
+		if repo == current.Directory {
 			continue
+		}
+		if id.Agent != "codex" {
+			relative, err := filepath.Rel(current.Directory, repo)
+			if err == nil && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+				continue
+			}
 		}
 		if _, err := livewatch.AddDirectory(ctx, key, repo); err != nil {
 			failures = append(failures, fmt.Sprintf("%q (%v)", repo, err))

@@ -21,7 +21,13 @@ import (
 	"github.com/fsnotify/fsnotify"
 )
 
+// Per checkout, per watcher. Only completed reviews are reusable.
+type reviewContent struct {
+	snapshot, diff string
+}
+
 type repository struct {
+	reviewed reviewContent
 	baseline map[string]initialFile
 
 	observed          string
@@ -33,10 +39,12 @@ type repository struct {
 	cancel            context.CancelFunc
 }
 type completion struct {
-	path    string
-	version int
-	result  Result
-	capture sourcesnapshot.Capture
+	content   reviewContent
+	duplicate bool
+	path      string
+	version   int
+	result    Result
+	capture   sourcesnapshot.Capture
 }
 type control struct {
 	assessmentID     string
@@ -284,6 +292,27 @@ func serve(ctx context.Context, listener, hookListener net.Listener, cfg Config,
 	return w.run(ctx)
 }
 
+func (w *worker) codexQuick() bool {
+	return w.cfg.Agent == "codex" && w.cfg.RequireHypotheses
+}
+
+// A workspace is shared by independent Codex turns. The checkout containing
+// the prompt and the targets registered before edits belong to this turn.
+// Merely observing another checkout change is not evidence of an edit here.
+func (w *worker) targets(ctx context.Context, directory string) ([]string, error) {
+	if !w.codexQuick() {
+		return DiscoverRepositories(ctx, directory)
+	}
+	directory, err := filepath.EvalSymlinks(directory)
+	if err != nil {
+		return nil, err
+	}
+	if repo, err := Root(ctx, directory); err == nil {
+		return []string{repo}, nil
+	}
+	return []string{directory}, ctx.Err()
+}
+
 func (w *worker) watchDirectories(ctx context.Context, directory string) error {
 	return filepath.WalkDir(directory, func(path string, entry os.DirEntry, err error) error {
 		if ctx.Err() != nil {
@@ -299,6 +328,11 @@ func (w *worker) watchDirectories(ctx context.Context, directory string) error {
 			return nil
 		}
 		if path != directory {
+			if w.codexQuick() {
+				if _, err := os.Lstat(filepath.Join(path, ".git")); err == nil {
+					return filepath.SkipDir
+				}
+			}
 			switch entry.Name() {
 			case ".git", "node_modules", ".venv", "__pycache__", ".cache":
 				return filepath.SkipDir
@@ -326,7 +360,7 @@ func (w *worker) scanDirectory(ctx context.Context, directory string, initial, f
 			return err
 		}
 	}
-	paths, err := DiscoverRepositories(ctx, directory)
+	paths, err := w.targets(ctx, directory)
 	if err != nil {
 		return err
 	}
@@ -431,7 +465,7 @@ func (w *worker) schedule(ctx context.Context) {
 		r.cancel = cancel
 		version := r.version
 		w.jobs.Add(1)
-		baseline := r.baseline
+		baseline, reviewed := r.baseline, r.reviewed
 		go func(path string, version int, snapshot sourcesnapshot.Capture) {
 			defer w.jobs.Done()
 			defer cancel()
@@ -459,6 +493,7 @@ func (w *worker) schedule(ctx context.Context) {
 			}
 			cfg := w.cfg
 			cfg.editBaseline = baseline
+			var content reviewContent
 			if cfg.RequireHypotheses {
 				manifest, err := sourcesnapshot.DecodeWorkspace(snapshot.Bytes)
 				var diff string
@@ -476,14 +511,27 @@ func (w *worker) schedule(ctx context.Context) {
 					}
 					return
 				}
+				if w.codexQuick() {
+					// A commit or touch can change the fingerprint while leaving
+					// both review inputs identical. Skip before any service calls.
+					content = reviewContent{snapshot.TargetTreeHash, Key(diff)}
+					if content == reviewed {
+						select {
+						case w.completed <- completion{path: path, version: version, duplicate: true}:
+						case <-ctx.Done():
+						}
+						return
+					}
+				}
 			}
 			cfg.lifecycle = newReviewLifecycle(w.client, cfg, path, snapshot, version, captureStarted)
 			cfg.lifecycle.event("capture", "completed")
-			if cfg.RequireHypotheses {
-				w.prepareInBackground(path, snapshot, cfg.lifecycle)
+			if cfg.RequireHypotheses && !w.codexQuick() {
+				w.prepareInBackground(context.Background(), path, snapshot, cfg.lifecycle)
 			}
 			assessment := &HypothesisResponse{}
 			cfg.assessment = assessment
+			watchCtx := ctx
 			cfg.hypotheses = func(ctx context.Context, repo, diff string, revision int) ([]adversarylabs.WorkspaceHypothesis, error) {
 				var triageResult adversarylabs.WorkspaceTriage
 				if triage, ok := w.client.(interface {
@@ -522,10 +570,15 @@ func (w *worker) schedule(ctx context.Context) {
 				if result.Status != "assessed" {
 					return nil, fmt.Errorf("agent assessment %s: %s", result.Status, result.Reason)
 				}
+				// Codex can deny this handoff. Defer the optional full-tree
+				// upload until the assessment has been accepted.
+				if w.codexQuick() {
+					w.prepareInBackground(watchCtx, path, snapshot, cfg.lifecycle)
+				}
 				return result.Hypotheses, nil
 			}
 			result := review(jobCtx, w.client, cfg, path, snapshot, version)
-			done := completion{path: path, version: version, result: result}
+			done := completion{path: path, version: version, result: result, content: content}
 			if result.assessmentExpired {
 				done.capture = snapshot
 			}
@@ -547,7 +600,7 @@ func (w *worker) response(timeout bool) Response {
 	response.OtherReviewPending = w.otherReviewPending(response.HypothesisRequests)
 	response.ReviewPending = response.OtherReviewPending || len(response.HypothesisRequests) > 0
 	sort.Slice(response.HypothesisRequests, func(i, j int) bool { return response.HypothesisRequests[i].ID < response.HypothesisRequests[j].ID })
-	if w.cfg.Consent != nil {
+	if !w.codexQuick() && w.cfg.Consent != nil {
 		response.Consent = w.cfg.Consent()
 	}
 	if w.cfg.Notices != nil {
@@ -667,6 +720,47 @@ func (w *worker) recordFeedback(ctx context.Context, entries []Feedback) error {
 	return nil
 }
 
+// A finished Codex turn has no agent left to answer assessment requests.
+// The listener is already closed and the hook already has its reply. Give
+// previously authorized submissions a short grace period independent of
+// notices. Never start a queued revision or wait for a new handoff here.
+func (w *worker) finishCodexJobs(ctx context.Context, response Response) {
+	if len(response.HypothesisRequests) > 0 {
+		return
+	}
+	for _, finding := range response.Findings {
+		if finding.Disposition == nil {
+			return
+		}
+	}
+	for _, result := range response.Results {
+		if result.Error != "" {
+			return
+		}
+	}
+	if !response.ReviewPending {
+		// Ordinary successful reviews keep their independent preparation.
+		w.background.Wait()
+		return
+	}
+	timer := time.NewTimer(2 * time.Second)
+	defer timer.Stop()
+	for _, repo := range w.repos {
+		if !repo.running {
+			continue
+		}
+		select {
+		case <-w.completed:
+		case <-w.hypothesisReady:
+			return
+		case <-timer.C:
+			return
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
 func (w *worker) run(ctx context.Context) error {
 	var idleTimer *time.Timer
 	var idleDeadline <-chan time.Time
@@ -679,7 +773,7 @@ func (w *worker) run(ctx context.Context) error {
 	}
 	// The Codex watcher sees writes from every process in the workspace.
 	// Wait for the turn to claim review work via its pre-answer checkpoint.
-	reviewStarted := w.cfg.Agent != "codex" || !w.cfg.RequireHypotheses
+	reviewStarted := !w.codexQuick()
 	scan := func() error {
 		bounded, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
@@ -734,6 +828,20 @@ func (w *worker) run(ctx context.Context) error {
 		}
 		if w.cfg.Agent == "claude" {
 			w.prepareClaudeFindingHandoff(command, &response)
+		}
+		// Only fetch live Codex grant evidence for agent handoffs. Stop,
+		// cancellation, edit registration and internal probes must not wait
+		// on a separate account verification request.
+		if w.codexQuick() && w.cfg.Consent != nil && !command.finish && (command.checkpoint || command.results || command.listFindings) {
+			response.Consent = w.cfg.Consent()
+		}
+		if w.codexQuick() && (command.finish || command.cancel) {
+			// The hook needs pending status only. Sending every captured diff
+			// can exceed the socket response limit and prevent cleanup.
+			for i := range response.HypothesisRequests {
+				response.HypothesisRequests[i].Diff = ""
+				response.HypothesisRequests[i].Areas = nil
+			}
 		}
 		command.reply <- response
 		select {
@@ -826,6 +934,24 @@ func (w *worker) run(ctx context.Context) error {
 			}
 			if command.finish {
 				turnEnded = true
+				if w.codexQuick() && reviewStarted {
+					// Stop runs after the answer. Never schedule new work or wait
+					// for a review that may be stalled by a permission denial.
+					w.collectFindings()
+					response := w.response(false)
+					// A receipt is possible only once reviews have settled.
+					// Pending notices cannot extend or cancel a running review.
+					response.WatcherClosed = response.ReviewPending || !hasPendingFeedback(response)
+					if response.WatcherClosed {
+						_ = w.closeListener()
+					}
+					finish(command, response)
+					if response.WatcherClosed {
+						w.finishCodexJobs(ctx, response)
+						return nil
+					}
+					continue
+				}
 			}
 			if command.checkpoint && !turnEnded {
 				reviewStarted = true
@@ -952,6 +1078,15 @@ func (w *worker) run(ctx context.Context) error {
 		case done := <-w.completed:
 			if r := w.repos[done.path]; r != nil && r.version == done.version {
 				r.running = false
+				if done.duplicate {
+					// Retain the ready result, including any recorded decisions.
+					w.schedule(ctx)
+					continue
+				}
+				r.reviewed = reviewContent{}
+				if done.result.Status == "ready" {
+					r.reviewed = done.content
+				}
 				for id, task := range w.hypotheses {
 					if task.request.Repository == done.path {
 						delete(w.hypotheses, id)
@@ -1074,7 +1209,7 @@ func (w *worker) addDirectory(ctx context.Context, directory string) error {
 			return nil
 		}
 	}
-	repos, err := DiscoverRepositories(ctx, directory)
+	repos, err := w.targets(ctx, directory)
 	if err != nil {
 		return err
 	}

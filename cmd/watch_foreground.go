@@ -312,6 +312,13 @@ func currentWatchConsent(c *cobra.Command, config watchConfiguration, environmen
 	if err != nil {
 		return nil
 	}
+	activeDir, activeProfile, err := watchCredentialProfile(c, config.API, current, environment)
+	if err != nil || activeProfile != profile {
+		return nil
+	}
+	if activeDir, err = filepath.Abs(activeDir); err != nil || activeDir != dir {
+		return nil
+	}
 	token, err := watchToken(c, config.API, current, environment)
 	if err != nil || token != config.Token {
 		return nil
@@ -330,5 +337,39 @@ func currentWatchConsent(c *cobra.Command, config watchConfiguration, environmen
 		account = who.ID
 	}
 
-	return &livewatch.ConsentEvidence{Account: account, Service: config.API, Profile: profile, CredentialDirectory: dir, Agent: config.Agent, AllRepositories: grant.AllRepositories, Repositories: grant.Directories, Includes: []string{"repository_snapshots", "task_context", "finding_responses"}}
+	evidence := &livewatch.ConsentEvidence{
+		Account: account, Service: config.API, Profile: profile, CredentialDirectory: dir, Agent: config.Agent,
+		AllRepositories: grant.AllRepositories, Repositories: grant.Directories,
+		Includes: []string{"repository_snapshots", "task_context", "finding_responses"},
+	}
+	if config.Agent != "codex" {
+		return evidence
+	}
+	// Keep the saved grant distinct from the data the Quick workflow uses.
+	// A reviewer can compare this evidence with the active profile's scope
+	// even when the host has no supplemental policy setting.
+	evidence.CodexConfig, _ = codexConfigPath()
+	evidence.Executable, _ = os.Executable()
+	if config.RequireHypotheses {
+		evidence.ReviewInputs = []string{"diff", "assessments", "hypotheses", "finding_responses"}
+	}
+	if grant.AllRepositories || len(grant.Directories) == 1 {
+		evidence.ApprovedAt = &grant.ConsentedAt
+	}
+	if !grant.AllRepositories {
+		// Use the same identity as watch codex-policy, without broadening
+		// the granted paths or substituting a checkout for a failed lookup.
+		ctx, cancel := context.WithTimeout(c.Context(), time.Second)
+		defer cancel()
+		evidence.RepositoryIdentities = make(map[string]string)
+		for _, path := range grant.Directories {
+			if ctx.Err() != nil {
+				break
+			}
+			if id, err := watching.RepositoryIdentity(ctx, path); err == nil {
+				evidence.RepositoryIdentities[path] = id
+			}
+		}
+	}
+	return evidence
 }

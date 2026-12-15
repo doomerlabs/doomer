@@ -159,10 +159,17 @@ func collectCodexDoctor(c *cobra.Command, directory, manager, evidence string) (
 		valid = false
 	}
 	managed, managedErr := codexManagedPolicy(filepath.Dir(path))
+	key := codexPolicyKey(ver)
+	legacyIgnored := key == codexPolicyCurrent && len(legacyKeys) > 0
+	policy, policyErr := codexAutoReviewString(data, key)
+	if key != "" && policyErr != nil {
+		valid = false
+	}
 	report := map[string]any{
 		"version": ver, "profile": doctor.RedactDescription(filepath.Dir(path)),
 		"hook_installed": installed, "hook_settings_readable": hookErr == nil && (parseErr == nil || hookData == nil),
 		"hook_run": hookRun, "upload_consent": consent, "legacy_policy_keys": legacyKeys,
+		"policy_key": key, "legacy_policy_ignored": legacyIgnored,
 		"config_readable": valid, "watcher": watcher, "review": review, "approval_layer": layer,
 	}
 	switch {
@@ -171,7 +178,7 @@ func collectCodexDoctor(c *cobra.Command, directory, manager, evidence string) (
 	case !valid:
 		report["next"] = "Repair the active Codex config.toml and rerun Doctor."
 	case managed != "" || managedErr != nil:
-		report["next"] = "Ask your Codex administrator to inspect the effective guardian_policy_config."
+		report["next"] = "Ask your Codex administrator to inspect the managed Auto-review settings (guardian_policy_config or guardian_extra_policy)."
 	case !installed:
 		report["next"] = "Run the Doomer installer for Codex with this CODEX_HOME."
 	case consent == "mismatch":
@@ -179,8 +186,10 @@ func collectCodexDoctor(c *cobra.Command, directory, manager, evidence string) (
 	case hookRun == "unverified":
 		report["next"] = "Paste this prompt in the affected Codex chat."
 		report["session_test_prompt"] = doctor.SessionPrompt
-	case codexPolicyKey(ver) == codexPolicyCurrent && len(legacyKeys) > 0:
-		report["next"] = "Run the Doomer updater to inspect the scoped Auto-review migration proposal."
+	case legacyIgnored && strings.TrimSpace(policy) == "":
+		report["next"] = "The old settings have no effect on this release. Keep the default Auto-review rules or ask your administrator about a scoped managed supplement. A local auto_review.policy would replace all default rules."
+	case legacyIgnored:
+		report["next"] = "Use /debug-config to verify your full local policy, then inspect the scoped Auto-review proposal in the Doomer installer."
 	default:
 		report["next"] = "Check the affected chat for a completed Doomer review result."
 	}
@@ -193,6 +202,9 @@ func printCodexDoctor(c *cobra.Command, report map[string]any) {
 	fmt.Fprintf(out, "Native hook installed %v, run %s. Saved upload consent %s.\n", report["hook_installed"], report["hook_run"], report["upload_consent"])
 	fmt.Fprintf(out, "Legacy Auto-review keys %v. Watcher %s. Review %s. Approval layer %s.\n",
 		report["legacy_policy_keys"], report["watcher"], report["review"], report["approval_layer"])
+	if report["legacy_policy_ignored"] == true {
+		fmt.Fprintln(out, "This Codex version ignores the legacy keys. Only auto_review.policy can set a local reviewer policy.")
+	}
 	fmt.Fprintln(out, report["next"])
 	if prompt, ok := report["session_test_prompt"].(string); ok {
 		fmt.Fprintln(out, "\n"+prompt)

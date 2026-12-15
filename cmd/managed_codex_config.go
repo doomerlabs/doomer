@@ -289,10 +289,11 @@ func applyReviewedCodexPolicy(ctx context.Context, proposal *codexReviewPolicy, 
 }
 
 func codexReviewPolicyConfig(path string, data []byte, consent managedConsentEvidence) ([]byte, error) {
-	key := codexPolicyKey(detectedCodexVersion(context.Background()))
+	version := detectedCodexVersion(context.Background())
+	key := codexPolicyKey(version)
 	if key != codexPolicyLegacy {
 		p := proposedCodexReviewPolicy(consent)
-		p.ConfigPath, p.PolicyKey = path, key
+		p.ConfigPath, p.PolicyKey, p.CodexVersion = path, key, version
 		p = inspectCurrentCodexPolicy(p, data, consent)
 		if p.State == "blocked" {
 			return nil, fmt.Errorf("%s", p.Action)
@@ -311,6 +312,9 @@ func codexReviewPolicyConfig(path string, data []byte, consent managedConsentEvi
 	if repair, err := codexReviewerTemplateRepair(path, data); err != nil {
 		return nil, err
 	} else if repair != "" {
+		if current, _ := codexAutoReviewString(data, codexPolicyTemplate); current != "" {
+			out = removeCodexTemplateMarker(out, current)
+		}
 		out, err = patchCodexAutoReviewString(out, "experimental_policy_template", repair)
 		if err != nil {
 			return nil, err

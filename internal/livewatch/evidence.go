@@ -83,7 +83,7 @@ type preparationClient interface {
 }
 
 // Upload and preparation are independent of Quick and of the hook's deadline.
-func (w *worker) prepareInBackground(repo string, snapshot sourcesnapshot.Capture, lifecycles ...*reviewLifecycle) {
+func (w *worker) prepareInBackground(parent context.Context, repo string, snapshot sourcesnapshot.Capture, lifecycles ...*reviewLifecycle) {
 	w.background.Add(1)
 	go func() {
 		defer w.background.Done()
@@ -100,7 +100,7 @@ func (w *worker) prepareInBackground(repo string, snapshot sourcesnapshot.Captur
 				lifecycle.event("repository_upload", "failed")
 			}
 		}()
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		ctx, cancel := context.WithTimeout(parent, 10*time.Minute)
 		defer cancel()
 		select {
 		case w.prepareSlots <- struct{}{}:

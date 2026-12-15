@@ -175,14 +175,31 @@ doomer task codex-policy HANDLE
 doomer task codex-policy HANDLE --allow --policy-proposal DIGEST
 ```
 
-The migration verifies account and current consent. Codex 0.165 through 0.168
-supports supplemental `auto_review.extra_policy`. From 0.169, the releases
-verified through 0.174 use `auto_review.policy` as a replacement for the default
-policy text. An existing full local policy is required to propose a migration
-on those releases. If the baseline is missing, verify the effective policy
-with the Codex administrator before providing a full local policy. Use
-`/debug-config` in the affected Codex session to identify managed requirements
-or a higher-priority configuration source.
+The migration verifies the account and current consent. Codex releases 0.165
+through 0.168 support supplemental `auto_review.extra_policy`. From 0.169 through
+0.177 (verified through 0.177.3), `auto_review.policy` replaces the entire
+default policy. These versions ignore the old `extra_policy` and
+`experimental_policy_template` settings. A saved upload grant and a trusted
+hook can both be valid while Codex still declines a submission.
+
+Doomer proposes a migration only when a full local policy already exists.
+Otherwise it leaves the defaults intact and reports the reason for the block
+in that profile. Check `/debug-config` in the affected session for the policy
+source. On SSH, check the remote Codex installation. For managed deployments,
+ask the administrator to review the scoped authorization. Codex
+[0.175](https://github.com/openai/codex/blob/rust-v0.175.0/codex-rs/core/src/config/guardian_policy.rs),
+[0.176](https://github.com/openai/codex/blob/rust-v0.176.0/codex-rs/core/src/config/guardian_policy.rs)
+and [0.177.3](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/core/src/config/guardian_policy.rs)
+read `guardian_extra_policy` from managed requirements. Doomer never writes
+those requirements or copies a model's cached rules into a local policy.
+
+Quick review reports distinguish the saved upload grant from the inputs
+sent for review. The current Codex proposal covers `watch hypotheses` for
+the requested assessment and supporting evidence, and `watch findings respond`
+for the matching decisions. For a repository grant, the report includes
+the checkout's common Git directory when available so the reviewer can
+compare it with the authorized identity. This lookup leaves the approved
+paths unchanged. The reviewer still evaluates each request independently.
 
 Doomer removes only recognized legacy authorization superseded by the current
 scope and exact Doomer-owned legacy template overrides. It preserves unrelated

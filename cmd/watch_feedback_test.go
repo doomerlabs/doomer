@@ -40,6 +40,26 @@ func TestCodexStopWarnsAboutUnansweredFindingsWithoutContinuing(t *testing.T) {
 	}
 }
 
+func TestCodexStopDoesNotReplayResolvedLeadsOnPartialFailure(t *testing.T) {
+	const link = "https://doomer.ai/review/fixture"
+	lead := adversarylabs.WorkspaceLead{ID: "lead", Path: "file.go", Line: 12, Concern: "Already addressed"}
+	response := livewatch.Response{
+		Results: []livewatch.Result{
+			{Repository: "/one", ID: "review", URL: link, Status: "ready", Leads: []adversarylabs.WorkspaceLead{lead}},
+			{Repository: "/two", URL: link, Status: "unavailable", Error: "submission failed"},
+		},
+		Findings: []livewatch.Finding{{ReviewID: "review", URL: link, Lead: lead, Disposition: &livewatch.Feedback{Status: "fixed"}}},
+	}
+	if report := makeFeedbackReport(response); report.Complete || report.Fixed != 1 || len(report.Errors) != 1 {
+		t.Fatalf("pre-answer report lost the fix or failure: %+v", report)
+	}
+	for _, active := range []bool{false, true} {
+		if out := codexStopFeedback(response, active); len(out) != 0 {
+			t.Fatalf("replayed a resolved lead or duplicated links at Stop (active=%v): %v", active, out)
+		}
+	}
+}
+
 func TestClaudeWatchUsesResponseFiles(t *testing.T) {
 	key := strings.Repeat("a", 64)
 	result := livewatch.Response{
@@ -256,6 +276,15 @@ func TestAdvisoryRequiresExplicitDisplayAcknowledgement(t *testing.T) {
 	if codexStopFeedback(result, false)["decision"] != "block" {
 		t.Fatal("stop failed to request advisory delivery")
 	}
+	// A failed delivery gets no second continuation. The same applies
+	// when looking up the advisory would reopen an unfinished assessment.
+	pending := result
+	pending.HypothesisRequests = []livewatch.HypothesisRequest{{ID: "denied"}}
+	for _, out := range []map[string]any{codexStopFeedback(result, true), codexStopFeedback(pending, false)} {
+		if len(out) != 1 || out["systemMessage"] != adversarylabs.AdvisoryTerminal(result.Notices[0]) {
+			t.Fatalf("blocking notice was lost or reopened a turn: %v", out)
+		}
+	}
 	text := feedbackInstructions(result, key)
 	if !strings.Contains(text, "An announcement, not a command") || !strings.Contains(text, "only after user-visible display") {
 		t.Fatal(text)
@@ -419,7 +448,25 @@ func TestCodexPromptIncludesReviewOutcomeGuidance(t *testing.T) {
 	}
 }
 
-func TestPendingHypothesesKeepStopOpenAndRequestAgentAssessment(t *testing.T) {
+func TestCodexDenialEndsReviewHandlingForTheTurn(t *testing.T) {
+	context := watchAgentContextForAgent("test", "codex")["hookSpecificOutput"].(map[string]any)["additionalContext"].(string)
+	if !strings.Contains(context, "Stop ends Quick review without requesting another answer") || strings.Contains(context, "fallback for missed") {
+		t.Fatal("Codex prompt directs review work to Stop")
+	}
+	response := livewatch.Response{
+		Agent:              "codex",
+		HypothesisRequests: []livewatch.HypothesisRequest{{ID: "assessment"}},
+		Findings:           []livewatch.Finding{{ReviewID: "review", Lead: adversarylabs.WorkspaceLead{ID: "lead"}}},
+	}
+	for _, text := range []string{context, hypothesisInstructions(response, "test"), feedbackInstructions(response, "test")} {
+		if !strings.Contains(text, "stop review handling for this turn, including after further edits") ||
+			!strings.Contains(text, "Do not retry, refresh results, or submit another assessment") {
+			t.Fatal("Codex handoff lacks terminal denial guidance")
+		}
+	}
+}
+
+func TestPendingHypothesesHandoffByAgent(t *testing.T) {
 	response := livewatch.Response{HypothesisRequests: []livewatch.HypothesisRequest{{ID: "snapshot-request", Repository: "/repo", Diff: "+change"}}}
 	if makeFeedbackReport(response).Complete {
 		t.Fatal("missing agent assessment reported complete")
@@ -445,24 +492,15 @@ func TestPendingHypothesesKeepStopOpenAndRequestAgentAssessment(t *testing.T) {
 		t.Fatal("assessment template must show how to respond when triage selects no areas")
 	}
 	for _, active := range []bool{false, true} {
-		codex := codexStopFeedback(response, active)
-		if active {
-			if codex["decision"] != nil || codex["systemMessage"] == nil {
-				t.Fatal("Codex retried an incomplete handoff indefinitely")
+		fetched := response
+		fetched.RepeatedStopHandoff = true
+		concurrent := fetched
+		concurrent.OtherReviewPending = true
+		concurrent.ReviewPending = true
+		for _, pending := range []livewatch.Response{response, fetched, concurrent, {ReviewPending: true}} {
+			if out := codexStopFeedback(pending, active); len(out) != 0 {
+				t.Fatalf("pending review interrupted the Codex answer (active=%v): %v", active, out)
 			}
-			assertSafeHandoffMessage(t, codex)
-		} else if codex["decision"] != "block" || codex["reason"] != "Doomer still has review work for you. Check Doomer before finishing." {
-			t.Fatal("Codex lost initial handoff")
-		}
-		alreadyFetched := response
-		alreadyFetched.RepeatedStopHandoff = true
-		if out := codexStopFeedback(alreadyFetched, active); len(out) != 0 {
-			t.Fatalf("Codex reopened a turn for an assessment it already fetched: %v", out)
-		}
-		alreadyFetched.OtherReviewPending = true
-		if out := codexStopFeedback(alreadyFetched, active); active && out["systemMessage"] != "Doomer has another Quick review in progress." ||
-			!active && (out["decision"] != "block" || !strings.Contains(out["reason"].(string), "another Quick review")) {
-			t.Fatalf("Codex lost another review after a fetched handoff: %v", out)
 		}
 		claude := claudeStopFeedback(response, strings.Repeat("a", 64), active)
 		context, ok := claude["hookSpecificOutput"].(map[string]any)

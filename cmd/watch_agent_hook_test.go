@@ -26,12 +26,28 @@ func (stopHandoffClient) UploadWorkspaceTree(context.Context, string, string, []
 	return "fixture-repository", "fixture-tree", nil
 }
 
+type stopFindingClient struct{ stopHandoffClient }
+
+func (stopFindingClient) StartWorkspace(context.Context, string, adversarylabs.WorkspaceSubmission) (adversarylabs.WorkspaceReview, error) {
+	return adversarylabs.WorkspaceReview{
+		ID: "review",
+		Early: &adversarylabs.WorkspaceAssessment{
+			Status: "ready",
+			Leads:  []adversarylabs.WorkspaceLead{{ID: "lead", Path: "sample.txt", Line: 1, Concern: "Review the edit"}},
+		},
+	}, nil
+}
+
 func TestCodexPreToolUseUsesExistingSessionWatcherWithoutTurnID(t *testing.T) {
 	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 		t.Skip("local worker IPC requires Linux or macOS")
 	}
 	home, source, sibling := t.TempDir(), newWatchTestRepo(t), newWatchTestRepo(t)
-	denied := newWatchTestRepo(t)
+	// A nested checkout must reach the same approval check as a sibling.
+	denied := filepath.Join(source, "nested")
+	if err := os.Rename(newWatchTestRepo(t), denied); err != nil {
+		t.Fatal(err)
+	}
 	id := hookIdentity{Namespace: home, Agent: "codex", Session: "session-without-a-turn-id"}
 	cfg := livewatch.Config{ID: id.Key(), ControlKey: id.Key(), Directory: source, Agent: id.Agent, RequireHypotheses: true}
 	ctx, cancel := context.WithTimeout(t.Context(), 7*time.Second)
@@ -112,7 +128,7 @@ func TestCodexStopIgnoresWorkspaceEditsWithoutCheckpoint(t *testing.T) {
 	}
 	home, repo := t.TempDir(), newWatchTestRepo(t)
 	id := hookIdentity{Namespace: home, Agent: "codex", Session: "read-only", Turn: "fixture-turn"}
-	cfg := livewatch.Config{ID: id.Key(), ControlKey: id.Key(), Directory: filepath.Dir(repo), Agent: id.Agent, RequireHypotheses: true}
+	cfg := livewatch.Config{ID: id.Key(), ControlKey: id.Key(), Directory: repo, Agent: id.Agent, RequireHypotheses: true}
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	done := make(chan error, 1)
@@ -183,22 +199,28 @@ func TestCodexStopDeliversOptionalUpdateWithoutContinuation(t *testing.T) {
 	for _, test := range []struct {
 		name, reply        string
 		pending, delivered bool
+		failReceipt        bool
 	}{
 		{name: "no update", reply: "Task complete."},
 		{name: "omitted", reply: "Task complete.", pending: true},
 		{name: "reformatted", reply: strings.Replace(markdown, "```bash", "```sh", 1), pending: true, delivered: true},
 		{name: "verbatim", reply: markdown, pending: true, delivered: true},
+		{name: "receipt error", reply: markdown, pending: true, failReceipt: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			home := t.TempDir()
 			id := hookIdentity{Namespace: home, Agent: "codex", Session: "fixture", Turn: "fixture-turn"}
-			cfg := livewatch.Config{ID: id.Key(), ControlKey: id.Key(), Directory: newWatchTestRepo(t), Agent: id.Agent}
+			cfg := livewatch.Config{ID: id.Key(), ControlKey: id.Key(), Directory: newWatchTestRepo(t), Agent: id.Agent, RequireHypotheses: true}
 			recorded := false
+			receiptError := errors.New("failed to record receipt")
 			if test.pending {
 				cfg.Notices = func() []adversarylabs.ClientNotice { return []adversarylabs.ClientNotice{notice} }
 				cfg.AcknowledgeNotice = func(noticeID string, revision int) error {
 					if noticeID != notice.ID || revision != notice.Revision {
 						return fmt.Errorf("unexpected delivery receipt: %s:%d", noticeID, revision)
+					}
+					if test.failReceipt {
+						return receiptError
 					}
 					recorded = true
 					return nil
@@ -222,7 +244,7 @@ func TestCodexStopDeliversOptionalUpdateWithoutContinuation(t *testing.T) {
 				case <-time.After(10 * time.Millisecond):
 				}
 			}
-			stop := func() map[string]any {
+			stop := func() (map[string]any, error) {
 				t.Helper()
 				input, err := json.Marshal(watching.HookInput{Event: "Stop", Session: id.Session, Turn: id.Turn, Message: test.reply})
 				if err != nil {
@@ -231,14 +253,16 @@ func TestCodexStopDeliversOptionalUpdateWithoutContinuation(t *testing.T) {
 				cmd := NewRootCommand()
 				cmd.SetContext(ctx)
 				cmd.SetIn(bytes.NewReader(input))
-				out, err := runAgentWatchHook(cmd, home, id.Agent)
-				if err != nil {
-					t.Fatal(err)
-				}
-				return out
+				return runAgentWatchHook(cmd, home, id.Agent)
 			}
-			out := stop()
-			if test.pending && !test.delivered {
+			out, err := stop()
+			if test.failReceipt {
+				if err == nil || err.Error() != receiptError.Error() {
+					t.Fatalf("failed receipt was not reported: %v", err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			} else if test.pending && !test.delivered {
 				if len(out) != 1 || out["systemMessage"] != adversarylabs.AdvisoryTerminal(notice) {
 					t.Fatalf("expected one nonblocking advisory, got %v", out)
 				}
@@ -256,8 +280,8 @@ func TestCodexStopDeliversOptionalUpdateWithoutContinuation(t *testing.T) {
 			if recorded != test.delivered {
 				t.Fatalf("delivery receipt = %t, want %t", recorded, test.delivered)
 			}
-			if out := stop(); len(out) != 0 {
-				t.Fatalf("later Stop repeated feedback: %v", out)
+			if out, err := stop(); err != nil || len(out) != 0 {
+				t.Fatalf("later Stop repeated feedback: %v, %v", out, err)
 			}
 		})
 	}
@@ -270,16 +294,28 @@ func TestStopHandlesUnansweredAssessmentsByAgent(t *testing.T) {
 	for _, tc := range []struct {
 		agent      string
 		checkpoint bool
-	}{{"claude", false}, {"claude", true}, {"codex", true}} {
-		t.Run(fmt.Sprintf("%s/checkpoint=%t", tc.agent, tc.checkpoint), func(t *testing.T) {
+		laterEdit  bool
+		finding    bool
+	}{
+		{agent: "claude"},
+		{agent: "claude", checkpoint: true},
+		{agent: "codex", checkpoint: true},
+		{agent: "codex", checkpoint: true, laterEdit: true},
+		{agent: "codex", checkpoint: true, finding: true},
+	} {
+		t.Run(fmt.Sprintf("%s/checkpoint=%t/laterEdit=%t/finding=%t", tc.agent, tc.checkpoint, tc.laterEdit, tc.finding), func(t *testing.T) {
 			home, repo := t.TempDir(), newWatchTestRepo(t)
 			id := hookIdentity{Namespace: home, Agent: tc.agent, Session: "fixture"}
 			cfg := livewatch.Config{ID: id.Key(), ControlKey: id.Key(), Directory: repo, Agent: id.Agent, RequireHypotheses: true}
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
+			var client livewatch.Client = stopHandoffClient{}
+			if tc.finding {
+				client = stopFindingClient{}
+			}
 			done := make(chan error, 1)
 			go func() {
-				done <- livewatch.Serve(ctx, cfg, stopHandoffClient{}, func(context.Context, string) bool { return true })
+				done <- livewatch.Serve(ctx, cfg, client, func(context.Context, string) bool { return true })
 			}()
 			for {
 				if _, live := livewatch.Available(ctx, id.Key()); live {
@@ -316,10 +352,35 @@ func TestStopHandlesUnansweredAssessmentsByAgent(t *testing.T) {
 				if err != nil || len(result.HypothesisRequests) != 1 {
 					t.Fatalf("assessment not handed off: %+v, %v", result, err)
 				}
+				if tc.finding {
+					assessment := livewatch.HypothesisResponse{RequestID: result.HypothesisRequests[0].ID, Hypotheses: []adversarylabs.WorkspaceHypothesis{}}
+					if _, err := livewatch.SubmitHypotheses(ctx, id.Key(), assessment); err != nil {
+						t.Fatal(err)
+					}
+					result, err = livewatch.Call(ctx, id.Key(), "checkpoint")
+					if err != nil || len(result.Findings) != 1 || result.Findings[0].Disposition != nil {
+						t.Fatalf("expected an unanswered finding: %+v, %v", result, err)
+					}
+				}
+			}
+			if tc.laterEdit {
+				// A denied submission leaves the retrieved assessment waiting.
+				// Reproduce another revision queued in the very same checkout.
+				if err := os.WriteFile(filepath.Join(repo, "sample.txt"), []byte("later edit\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				result, err := livewatch.Call(ctx, id.Key(), "checkpoint")
+				if err != nil || len(result.HypothesisRequests) != 1 || !result.OtherReviewPending {
+					t.Fatalf("expected a queued change behind the pending assessment: %+v, %v", result, err)
+				}
 			}
 			out := stop(false)
 			if id.Agent == "codex" {
-				if len(out) != 0 {
+				if tc.finding {
+					if len(out) != 1 || !strings.Contains(fmt.Sprint(out["systemMessage"]), "incomplete") {
+						t.Fatalf("expected only a nonblocking finding warning: %v", out)
+					}
+				} else if len(out) != 0 {
 					t.Fatalf("Codex reopened a turn for a fetched assessment: %v", out)
 				}
 			} else {

@@ -311,7 +311,7 @@ func runNPMSetup(c *cobra.Command, o npmSetupOptions) error {
 			return fmt.Errorf("Upload approval is required; run setup in a terminal or pass --approve-uploads if you approve the uploads")
 		}
 		origin := strings.SplitN(api, "/", 4)
-		fmt.Fprintf(p.output, "Doomer sends source snapshots, task context, and finding decisions with explanations to %s for all repositories it reviews.\n", strings.Join(origin[:3], "/"))
+		fmt.Fprintf(p.output, "Doomer sends source snapshots, diffs, task context, Quick assessments, and finding decisions with explanations to %s for all repositories it reviews.\n", strings.Join(origin[:3], "/"))
 		fmt.Fprintln(p.output, "If you’re using SSH, open the printed link on another device.")
 		answer, err := p.choose(c, "Connect your Doomer account", []npmChoice{
 			{"browser", "Open browser"}, {"exit", "No, exit setup"},
@@ -349,7 +349,7 @@ func runNPMSetup(c *cobra.Command, o npmSetupOptions) error {
 			return fmt.Errorf("browser approval failed: %w", err)
 		}
 	}
-	settings, err := npmAgentSettings(o, selected)
+	settings, err := npmAgentSettings(state, selected)
 	if err != nil {
 		return err
 	}

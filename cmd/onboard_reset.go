@@ -157,21 +157,11 @@ func discoverReset(home string, getenv func(string) string) *resetPlan {
 	}
 
 	// Account-manager profiles contain independent Codex homes. No whole-disk scan.
-	bases := []string{filepath.Join(home, "Library", "Application Support", "Codex Accounts"), filepath.Join(home, ".config", "Codex Accounts")}
-	for _, env := range []string{"XDG_CONFIG_HOME", "APPDATA"} {
-		if b := getenv(env); b != "" {
-			bases = append(bases, filepath.Join(b, "Codex Accounts"))
-		}
-	}
-	for _, base := range bases {
-		matches, err := filepath.Glob(filepath.Join(base, "profiles", "*", "home"))
-		if err != nil {
-			p.problem("discovery", base, err)
-		}
-		for _, m := range matches {
-			add("Codex", m)
-		}
-		add("Codex", filepath.Join(base, "original-runtime"))
+	if err := visitCodexDesktopHomes(home, getenv, func(dir string) error {
+		add("Codex", dir)
+		return nil
+	}); err != nil {
+		p.problem("discovery", home, err)
 	}
 	dirs := []string{getenv("DOOMER_CONFIG_DIR")}
 	if dir, err := paths.ConfigDir(); err == nil {

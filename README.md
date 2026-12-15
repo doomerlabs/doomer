@@ -38,6 +38,20 @@ Start a new session if the hooks have not loaded, then give the agent a small
 coding task. Doomer reviews it automatically; a completed review confirms
 activation. Installation alone does not prove that hooks are running.
 
+Selecting Codex installs hooks in the active home and other initialized Codex
+homes detected on that machine. These include the default home, named
+`~/.codex-*` and `~/.codex_*` homes, Codex Accounts profiles and Doomer
+Developer desktop profiles. Named TOML profiles in one home share its hooks.
+Run setup again after creating another profile. For a custom location, run it
+with that `CODEX_HOME`. A remote install cannot populate a local desktop's
+Hooks panel. Check hook trust and any reviewer policy in each affected home.
+
+Upload consent, hook trust and Codex approval are separate. The installer can
+propose a scoped reviewer rule when the host supports it. On Codex versions
+where a local policy replaces the entire default policy, Doomer requires an
+existing full policy before offering an addition. It preserves managed rules
+and saved declines. A review may still be denied by the host.
+
 Use `npx @doomerlabs/doomer@beta doctor` for a readable diagnosis. Structured output
 includes repair actions in `issues`, plus `uploadApproved` and `activation`.
 Missing upload approval is reported separately from installed configuration;
@@ -86,11 +100,16 @@ sent to the existing workspace review feedback API as `fixed`, `dismissed`, or
 `deferred`, with agreement and a reason. An unanswered finding stays unanswered
 until the service confirms the response was saved.
 
-The installed hook command stays fixed. Each request watches the agent-supplied
-working directory and discovers repositories beneath it; there is no global
-workspace-root override. Starting watch establishes a baseline without reviewing
-pre-existing changes. Before editing a sibling repository outside that directory,
-register it with the running watcher using the control key supplied by the hook:
+Each turn starts with a baseline of existing changes. Codex Quick watches
+the containing checkout or the plain working directory. The PreToolUse hook
+registers other checkouts when an edit names a file or a recognized shell write
+target, including inside a nested worktree. Independent turns can review
+different checkouts in a shared workspace. Edits made concurrently in the
+same checkout can still appear in the same review.
+
+Before an indirect script edits another checkout, register that specific
+checkout using the current turn's control key. Other agents and standalone
+watch still discover nested repositories automatically.
 
 ```sh
 doomer watch add /absolute/path/to/repository --control CONTROL_KEY
@@ -103,12 +122,19 @@ lasts until it stops; other concurrent sessions are unaffected.
 
 After recording decisions, the agent runs `watch results` again to check any
 resulting edits. The command returns counts, fixes, deferred concerns, and the
-latest review link for each repository without stopping watch. The Stop hook
-closes watch once every finding has a recorded response. The agent incorporates
-this report into one final answer,
-with descriptive links woven into a short sentence. The Stop hook is a safety
-check for unfinished reviews; completed reviews do not produce another hook
-summary or another agent answer. Tool responses remain inspectable in the UI.
+latest review link for each repository without stopping watch. Codex Quick
+reuses the last completed review only in that turn and checkout when both
+the full target tree and latest edit diff are unchanged. A checkpoint after
+a revert clears that result. Each new turn starts with an empty review history.
+Triage can send the diff and task context under the saved upload grant.
+Full repository preparation waits for an accepted assessment.
+
+If Codex denies a review command, end review handling and mention the gap in
+the task answer. Stop closes the turn's watcher without reopening the answer
+or replaying findings. It cancels unanswered assessment requests immediately.
+Already submitted work has up to two seconds to settle after the hook replies.
+An unanswered finding can produce a nonblocking warning. A separate blocking service
+advisory may request one follow-up after a completed review.
 Runtime state stays in memory; feedback is stored with the review in Doomer.
 
 The CLI uses the same workspace review API as the Mac app. Without a login,
