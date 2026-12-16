@@ -126,11 +126,15 @@ requires a new signed bootstrap upload.
 
 The MDM workflow runs in GitHub Actions on [Depot Mac runners](https://depot.dev/docs/github-actions/runner-types).
 Package preflight and tag signing use `depot-macos-15`. Signature verification
-uses `depot-macos-15`, `depot-macos-26`, and `depot-macos-27`. The Depot
-GitHub Actions integration must have runner access to this public repository.
-If a job stays queued, check runner group access and Depot capacity before
-retrying. GitHub stores the signing secrets and passes them to the Depot
-runner only for the signing step. GitHub Actions retains the signed artifact.
+uses `depot-macos-15`, `depot-macos-26`, and `depot-macos-27`. GitHub stores
+the signing secrets and passes them to the Depot runner only for the signing
+step. GitHub Actions retains the signed artifact.
+
+Before tagging, confirm the PR preflight and all three signature checks pass.
+If they stay queued, check [Depot Managed Runners access](https://depot.dev/docs/github-actions/troubleshooting)
+and Mac capacity. The app needs access to this repository and GitHub's Default
+runner group must allow this public repository. Depot CI uses a separate
+integration.
 
 Each stable or beta CLI tag produces only `Doomer-MDM-VERSION.pkg` for
 automatic managed updates. The native signing workflow verifies the GitHub
