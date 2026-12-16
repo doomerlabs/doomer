@@ -53,7 +53,10 @@ rule to your existing full policy. If you use the defaults, it can offer to
 copy the verified default rules from this profile’s Codex catalog first.
 A local copy stops receiving automatic updates to those rules. Review this
 choice before allowing it. Doomer preserves managed rules and saved declines.
-The host can still deny a review.
+The full policy proposal includes `watch add DIRECTORY --control KEY` for
+one approved checkout during the active turn. It excludes persistent
+registration. Existing users can review the updated proposal during
+`update` or `onboard`. The host can still deny a review.
 
 Use `npx @doomerlabs/doomer@beta doctor` for a readable diagnosis. Structured output
 includes repair actions in `issues`, plus `uploadApproved` and `activation`.
