@@ -761,3 +761,134 @@ func TestSuggestionPromptDoesNotStartWatcher(t *testing.T) {
 		t.Fatalf("suggestion started hook: %v %v", result, err)
 	}
 }
+
+type lateQuickClient struct {
+	stopFindingClient
+	release    chan struct{}
+	slowTriage bool
+}
+
+func (c lateQuickClient) PrepareWorkspaceTriage(ctx context.Context, _, _, _ string) (adversarylabs.WorkspaceTriage, error) {
+	if c.slowTriage {
+		select {
+		case <-ctx.Done():
+			return adversarylabs.WorkspaceTriage{}, ctx.Err()
+		case <-c.release:
+		}
+	}
+	return adversarylabs.WorkspaceTriage{}, nil
+}
+
+func (c lateQuickClient) StartWorkspace(ctx context.Context, token string, in adversarylabs.WorkspaceSubmission) (adversarylabs.WorkspaceReview, error) {
+	select {
+	case <-ctx.Done():
+		return adversarylabs.WorkspaceReview{}, ctx.Err()
+	case <-c.release:
+		return c.stopFindingClient.StartWorkspace(ctx, token, in)
+	}
+}
+
+// The service can finish after watch results has exhausted its wait budget.
+// A late finding must remain undecided and must not reopen the agent's answer.
+func TestQuickTimeoutKeepsLateFindingSilentAtStop(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("local worker IPC requires Linux or macOS")
+	}
+	for _, tc := range []struct {
+		agent      string
+		slowTriage bool
+	}{
+		{"codex", false}, {"claude", false}, {"codex", true},
+	} {
+		agent := tc.agent
+		t.Run(fmt.Sprintf("%s/slowTriage=%t", agent, tc.slowTriage), func(t *testing.T) {
+			home, repo := t.TempDir(), newWatchTestRepo(t)
+			id := hookIdentity{Namespace: home, Agent: agent, Session: "late-review"}
+			delivered := make(chan livewatch.Result, 1)
+			cfg := livewatch.Config{ID: id.Key(), ControlKey: id.Key(), Directory: repo, Agent: agent, RequireHypotheses: true,
+				DrainTimeout: time.Second, Report: func(r livewatch.Result) { delivered <- r }}
+			client := lateQuickClient{release: make(chan struct{}), slowTriage: tc.slowTriage}
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			done := make(chan error, 1)
+			go func() { done <- livewatch.Serve(ctx, cfg, client, func(context.Context, string) bool { return true }) }()
+			for {
+				if _, live := livewatch.Available(ctx, id.Key()); live {
+					break
+				}
+				select {
+				case err := <-done:
+					t.Fatal(err)
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				case <-time.After(10 * time.Millisecond):
+				}
+			}
+			edit := func(text string) {
+				t.Helper()
+				if err := os.WriteFile(filepath.Join(repo, "sample.txt"), []byte(text), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			edit("changed\n")
+			if !tc.slowTriage {
+				r, err := livewatch.Call(ctx, id.Key(), "checkpoint")
+				if err != nil || len(r.HypothesisRequests) != 1 {
+					t.Fatalf("missing assessment: %+v, %v", r, err)
+				}
+				_, err = livewatch.SubmitHypotheses(ctx, id.Key(), livewatch.HypothesisResponse{RequestID: r.HypothesisRequests[0].ID, Hypotheses: []adversarylabs.WorkspaceHypothesis{}})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			cmd := newWatchResultsCommand()
+			cmd.SetContext(ctx)
+			cmd.SetArgs([]string{"--control", id.Key()})
+			var out bytes.Buffer
+			cmd.SetOut(&out)
+			if err := cmd.Execute(); err != nil {
+				t.Fatal(err)
+			}
+			var report watchFeedbackReport
+			if err := json.Unmarshal(out.Bytes(), &report); err != nil || !report.QuickTimedOut ||
+				report.Complete || report.ReviewComplete || report.Unanswered != 0 || len(report.Errors) > 0 ||
+				report.SuggestedSummary != "" || report.NextAction != "continue_task" ||
+				!strings.Contains(report.ReplyInstructions, "without mentioning") {
+				t.Fatalf("expected a silent incomplete result: %s, %v", out.String(), err)
+			}
+			close(client.release)
+			select {
+			case result := <-delivered:
+				if tc.slowTriage {
+					if result.Error != context.Canceled.Error() {
+						t.Fatalf("late triage did not release the agent handoff: %+v", result)
+					}
+				} else if result.Status != "ready" || len(result.Leads) != 1 {
+					t.Fatalf("lost late service result: %+v", result)
+				}
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			edit("fixed before Stop\n")
+			input, err := json.Marshal(watching.HookInput{Event: "Stop", Session: id.Session})
+			if err != nil {
+				t.Fatal(err)
+			}
+			stop := NewRootCommand()
+			stop.SetContext(ctx)
+			stop.SetIn(bytes.NewReader(input))
+			feedback, err := runAgentWatchHook(stop, home, agent)
+			if err != nil || len(feedback) != 0 {
+				t.Fatalf("reopened a timed-out review: %v, %v", feedback, err)
+			}
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-ctx.Done():
+				t.Fatal("watcher survived Stop")
+			}
+		})
+	}
+}

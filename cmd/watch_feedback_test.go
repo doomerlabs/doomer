@@ -441,7 +441,7 @@ func TestClaudeFailedReviewsStayIncompleteWithoutStopLoop(t *testing.T) {
 
 func TestCodexPromptIncludesReviewOutcomeGuidance(t *testing.T) {
 	text := watchAgentContext("test")["hookSpecificOutput"].(map[string]any)["additionalContext"].(string)
-	for _, want := range []string{"Never equate returned findings with confirmed defects", "Report verified fixes, material unresolved concerns, incomplete coverage, and errors", "name the specific problem or affected behavior in one short sentence", "Only describe a finding as a bug you fixed if you agreed with it and verified the fix", "Provide the review outcome when the user asks for it in this turn", "Deliver required service advisories regardless of review outcome"} {
+	for _, want := range []string{"Never equate returned findings with confirmed defects", "Report verified fixes, material unresolved concerns, incomplete coverage, and errors", "name the specific problem or affected behavior in one short sentence", "Only describe a finding as a bug you fixed if you agreed with it and verified the fix", "Provide the review outcome when the user asks for it in this turn", "Deliver required service advisories regardless of review outcome", "quick_timed_out=true", "without mentioning the timeout"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("missing outcome guidance: %s", want)
 		}
@@ -781,5 +781,29 @@ func TestCleanReviewKeepsItsRecordWithoutSuggestingAReply(t *testing.T) {
 	report = makeFeedbackReport(result)
 	if !report.Complete || !report.NoticesPending || report.NextAction != "display_notice" || report.SuggestedSummary != "" || report.ReplyInstructions != "" || len(report.Notices) != 1 {
 		t.Fatalf("expected the notice to be delivered without a clean-review summary: %+v", report)
+	}
+}
+
+func TestQuickTimeoutDoesNotHideOtherWork(t *testing.T) {
+	timeout := livewatch.Result{Repository: "slow", Status: livewatch.QuickTimedOut, Error: "context deadline exceeded"}
+	other := livewatch.Result{Repository: "other", Status: "unavailable", Error: "upload approval was revoked"}
+	r := livewatch.Response{Results: []livewatch.Result{timeout, other}}
+	if got := makeFeedbackReport(r); !got.QuickTimedOut || got.Complete || got.NextAction != "report_review_failure" || len(got.Errors) != 1 || got.Errors[0] != other.Error {
+		t.Fatalf("mixed failure suppressed or timeout leaked: %+v", got)
+	}
+	r.Results = r.Results[:1]
+	r.Findings = []livewatch.Finding{{Repository: "other", ReviewID: "ready"}}
+	if got := makeFeedbackReport(r); got.NextAction != "finish_review" || got.Unanswered != 1 {
+		t.Fatalf("lost a different review's finding: %+v", got)
+	}
+	r.Findings = nil
+	r.Notices = []adversarylabs.ClientNotice{{ID: "notice", Revision: 1, Message: "Service news", NotifyUser: true, Blocking: true}}
+	if got := makeFeedbackReport(r); got.NextAction != "display_blocking_notice" || !got.NoticesPending || got.Complete {
+		t.Fatalf("lost advisory: %+v", got)
+	}
+	got := codexStopFeedback(r, false)
+	message, _ := got["systemMessage"].(string)
+	if len(got) != 1 || !strings.Contains(message, "Service news") || strings.Contains(message, "incomplete") {
+		t.Fatalf("expected only the advisory: %v", got)
 	}
 }

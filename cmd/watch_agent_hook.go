@@ -316,6 +316,12 @@ func runAgentWatchHook(c *cobra.Command, home, agent string, event ...string) (m
 					return failedFinish(err)
 				}
 			}
+			report := makeFeedbackReport(result)
+			// A timeout alone ends automatic review without a banner or a
+			// continuation. Other work and advisory delivery retain priority.
+			if report.NextAction == continueTask {
+				return empty, nil
+			}
 			if agent == "claude" {
 				if result.RepeatedStopHandoff {
 					if _, err := livewatch.Call(ctx, id.Key(), "cancel"); err != nil {
@@ -325,7 +331,6 @@ func runAgentWatchHook(c *cobra.Command, home, agent string, event ...string) (m
 				return claudeStopFeedback(result, id.Key(), input.StopActive), nil
 			}
 			if agent == antigravityAgent {
-				report := makeFeedbackReport(result)
 				if input.StopActive && (!report.Complete || report.NoticesPending) {
 					c.PrintErrln("Doomer Quick review has unresolved work or an undelivered advisory.")
 					if _, err := livewatch.Call(ctx, id.Key(), "cancel"); err != nil {
@@ -335,7 +340,6 @@ func runAgentWatchHook(c *cobra.Command, home, agent string, event ...string) (m
 				return antigravityStopFeedback(report.Complete, report.NoticesPending, input.StopActive, report.Errors, watcher.ControlKey), nil
 			}
 			if agent == "copilot" {
-				report := makeFeedbackReport(result)
 				if input.StopActive && (!report.Complete || report.NoticesPending) {
 					c.PrintErrln("Doomer Quick review has unresolved work or an undelivered advisory.")
 					if _, err := livewatch.Call(ctx, id.Key(), "cancel"); err != nil {
@@ -344,7 +348,6 @@ func runAgentWatchHook(c *cobra.Command, home, agent string, event ...string) (m
 				}
 				return copilotStopFeedback(result, watcher.ControlKey, input.StopActive), nil
 			}
-			report := makeFeedbackReport(result)
 			if report.Complete && len(report.Errors) == 0 && len(result.Results) != 0 && agent == "codex" {
 				if root, err := livewatch.Root(ctx, watcher.Directory); err == nil {
 					for _, review := range result.Results {

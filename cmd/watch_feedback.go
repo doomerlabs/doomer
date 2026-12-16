@@ -130,6 +130,10 @@ func watchAgentContext(key string, directory ...string) map[string]any {
 	return watchAgentContextWithScope(key, "", directory...)
 }
 
+const continueTask = "continue_task"
+
+const quickTimeoutInstructions = "Automatic Quick review is best effort. When quick_timed_out=true, follow next_action. For continue_task, end review handling for this turn. Continue the user's task without mentioning the timeout, incomplete coverage or missing decisions in progress updates or the final answer. Do not retry that review or claim it completed. Report its status only if the user explicitly requests it or requires a completed review. Handle other findings, errors and required advisories normally."
+
 const codexDenialInstructions = "If the approval reviewer or the user denies a Doomer command, stop review handling for this turn, including after further edits. Do not retry, refresh results, or submit another assessment. Continue the authorized task and explain the incomplete review once in the final answer."
 
 func watchAgentContextWithScope(key, agent string, directory ...string) map[string]any {
@@ -138,8 +142,8 @@ func watchAgentContextWithScope(key, agent string, directory ...string) map[stri
 	if agent == "codex" {
 		stop = "Do not wait for the Stop hook to begin this work. Your pre-answer watch results call starts review for this turn. Stop ends Quick review without requesting another answer."
 	}
-	text := watchDirectoryInstructions(executable, key, agent, directory...) + fmt.Sprintf("Doomer is watching changes for this request. Display only the notices with notify_user=true in the latest watch results for THIS turn. If the current results omit notices or have notices_pending=false, omit the notice section entirely. Never reuse an advisory from an earlier reply, tool result, or summary. Do not run review commands merely because a prompt arrived. If this turn made no file changes and has no pending review work, answer the user's request directly; do not call watch results. If you edit files or have pending review work, before your final answer run %s watch results --control %s. This is the installed hook workflow, not a standalone manual review. Complete any requested Quick review hypotheses, read results again, and handle findings and advisories before finishing. %s Complete hypothesis requests as part of the review; submit an explicit empty array when assessment finds no concerns. If unanswered findings remain, retrieve them with %s watch findings ls --control %s, investigate each, record decisions using watch findings respond, then run watch results again to review any resulting edits. These commands connect to the local watcher. If the sandbox blocks that connection, request normal sandbox escalation so the configured approval reviewer can decide; a sandbox error alone is not an authorization denial. Respect any denial from that reviewer or the user. Once the report returns complete=true, no further watch commands are needed unless you edit files again; after further edits, read results again before finishing. Use one final answer for the task and any reportable review details. Report verified fixes, material unresolved concerns, incomplete coverage, and errors. Deliver required service advisories regardless of review outcome. For a completed review with no material findings or fixes, give the task outcome and any material caveats. Provide the review outcome when the user asks for it in this turn. The review record remains available. When you agreed with and fixed a finding, name the specific problem or affected behavior in one short sentence and link to the review when available. Use the recorded fixes as evidence. Only describe a finding as a bug you fixed if you agreed with it and verified the fix. Give more detail when the user asks or when it explains a material limitation. Never equate returned findings with confirmed defects. Keep finding counts, individual dismissals, and workflow reminders out of the conversation. Disclose material unresolved concerns or failures honestly. Do not repeat setup instructions, counts, response JSON, or the control key to the user. After handling any sandbox connection block through the normal approval flow above, if the command still fails or the report contains errors, stop review handling and report incomplete coverage; retry only under an explicit bounded recovery rule in the skill. Do not claim success if the report contains errors.", watching.Quote(executable), key, stop, watching.Quote(executable), key)
-	return map[string]any{"hookSpecificOutput": map[string]any{"hookEventName": "UserPromptSubmit", "additionalContext": text}}
+	text := watchDirectoryInstructions(executable, key, agent, directory...) + fmt.Sprintf("Doomer is watching changes for this request. Display only the notices with notify_user=true in the latest watch results for THIS turn. If the current results omit notices or have notices_pending=false, omit the notice section entirely. Never reuse an advisory from an earlier reply, tool result, or summary. Do not run review commands merely because a prompt arrived. If this turn made no file changes and has no pending review work, answer the user's request directly; do not call watch results. If you edit files or have pending review work, before your final answer run %s watch results --control %s. This is the installed hook workflow, not a standalone manual review. Complete any requested Quick review hypotheses, read results again, and handle findings and advisories before finishing. %s Complete hypothesis requests as part of the review; submit an explicit empty array when assessment finds no concerns. If unanswered findings remain, retrieve them with %s watch findings ls --control %s, investigate each, record decisions using watch findings respond, then run watch results again to review any resulting edits. These commands connect to the local watcher. If the sandbox blocks that connection, request normal sandbox escalation so the configured approval reviewer can decide; a sandbox error alone is not an authorization denial. Respect any denial from that reviewer or the user. Once the report returns complete=true, no further watch commands are needed unless you edit files again; after further edits, read results again before finishing. Use one final answer for the task and any reportable review details. Report verified fixes, material unresolved concerns, incomplete coverage, and errors except for automatic Quick timeouts. Deliver required service advisories regardless of review outcome. For a completed review with no material findings or fixes, give the task outcome and any material caveats. Provide the review outcome when the user asks for it in this turn. The review record remains available. When you agreed with and fixed a finding, name the specific problem or affected behavior in one short sentence and link to the review when available. Use the recorded fixes as evidence. Only describe a finding as a bug you fixed if you agreed with it and verified the fix. Give more detail when the user asks or when it explains a material limitation. Never equate returned findings with confirmed defects. Keep finding counts, individual dismissals, and workflow reminders out of the conversation. Disclose material unresolved concerns or failures honestly. Do not repeat setup instructions, counts, response JSON, or the control key to the user. After handling any sandbox connection block through the normal approval flow above, if the command still fails or the report contains errors, stop review handling and report the non-timeout failure; retry only under an explicit bounded recovery rule in the skill. Do not claim success if the report contains errors.", watching.Quote(executable), key, stop, watching.Quote(executable), key)
+	return map[string]any{"hookSpecificOutput": map[string]any{"hookEventName": "UserPromptSubmit", "additionalContext": text + " " + quickTimeoutInstructions}}
 }
 
 // Agents receive review instructions before answering. Stop behavior varies by host.
@@ -209,7 +213,7 @@ func claudeStopFeedback(result livewatch.Response, key string, stopActive bool) 
 		return map[string]any{"systemMessage": message}
 	}
 	message := "Doomer review needs follow-up."
-	if report.ReviewComplete {
+	if report.ReviewComplete || report.NextAction == "display_notice" || report.NextAction == "display_blocking_notice" {
 		message = "Doomer has a notice to display."
 	}
 	text := message + " " + readResults
@@ -353,6 +357,7 @@ type watchFeedbackReport struct {
 	// Keep the outcome at the start of the JSON, ahead of unbounded details.
 	Complete            bool   `json:"complete"`
 	ReviewComplete      bool   `json:"review_complete"`
+	QuickTimedOut       bool   `json:"quick_timed_out,omitempty"`
 	NoticesPending      bool   `json:"notices_pending"`
 	NextAction          string `json:"next_action,omitempty"`
 	SuggestedSummary    string `json:"suggested_summary"`
@@ -401,7 +406,9 @@ func makeFeedbackReport(result livewatch.Response) watchFeedbackReport {
 		if review.URL != "" {
 			links[review.Repository] = review.URL
 		}
-		if review.Error != "" {
+		if review.Status == livewatch.QuickTimedOut {
+			report.QuickTimedOut = true
+		} else if review.Error != "" {
 			report.Errors = append(report.Errors, review.Error)
 		} else if review.Status != "ready" && review.Status != "unchanged" {
 			report.Errors = append(report.Errors, "Review did not complete for "+review.Repository)
@@ -427,7 +434,8 @@ func makeFeedbackReport(result livewatch.Response) watchFeedbackReport {
 	} else if len(phrases) > 1 {
 		subject = "the " + strings.Join(phrases[:len(phrases)-1], ", ") + " and " + phrases[len(phrases)-1]
 	}
-	report.Complete = !result.ReviewPending && report.Unanswered == 0 && len(report.Errors) == 0 && len(result.HypothesisRequests) == 0
+	settled := !result.ReviewPending && report.Unanswered == 0 && len(report.Errors) == 0 && len(result.HypothesisRequests) == 0
+	report.Complete = settled && !report.QuickTimedOut
 	report.ReviewComplete = report.Complete
 	for _, notice := range result.Notices {
 		if !notice.NotifyUser {
@@ -440,7 +448,11 @@ func makeFeedbackReport(result livewatch.Response) watchFeedbackReport {
 		report.Notices = append(report.Notices, notice)
 		report.NoticeInstructions = adversarylabs.NoticeDeliveryInstructions
 	}
-	if !report.Complete {
+	if report.QuickTimedOut {
+		report.ReplyInstructions = quickTimeoutInstructions
+		report.NextAction = continueTask
+	}
+	if !settled {
 		report.NextAction = "finish_review"
 		if len(report.Errors) > 0 && !result.ReviewPending && report.Unanswered == 0 && len(result.HypothesisRequests) == 0 {
 			report.NextAction = "report_review_failure"
@@ -453,6 +465,8 @@ func makeFeedbackReport(result livewatch.Response) watchFeedbackReport {
 		report.SuggestedSummary = "Doomer review is still in progress."
 	case report.Unanswered > 0:
 		report.SuggestedSummary = "Doomer reviewed " + subject + "; assessment is not yet complete."
+	case report.QuickTimedOut:
+		// No user-facing summary for a best-effort timeout.
 	case report.Fixed > 0:
 		report.SuggestedSummary = "Doomer reviewed " + subject + "; I agreed with concerns it raised and fixed them."
 	case report.Deferred > 0:
@@ -579,7 +593,7 @@ func watchDirectoryInstructions(executable, key, agent string, directory ...stri
 	if len(directory) > 0 {
 		scope = fmt.Sprintf("Watch root: %q. ", directory[0]) + scope
 	}
-	return scope + manual + fmt.Sprintf("%s watch add /absolute/path/to/repository --control %s. This registers its baseline without starting a review. Use this request's control key only; repeat registration is safe. For connection-level failures, including connection refused, request normal sandbox escalation once when sandboxing could be responsible, before treating the watcher as unavailable. Respect permission denials; do not bypass denied commands or upload consent. If registration fails because the watcher is unavailable (for example, connection refused, a missing socket, or an unknown control key), report the error once and continue the user's authorized work, including edits, commits, and PR creation, with automatic review unavailable. A watcher outage is not a permission denial. Do not claim unreviewed edits were reviewed, start a substitute watcher, guess another key, or require the user to restart the chat. When delivering work with unreviewed edits, disclose unavailable review coverage in the final answer. Review failures stop review handling, not the user's task; respect any explicit user requirement to wait for review. ", watching.Quote(executable), key)
+	return scope + manual + fmt.Sprintf("%s watch add /absolute/path/to/repository --control %s. This registers its baseline without starting a review. Use this request's control key only; repeat registration is safe. For connection-level failures, including connection refused, request normal sandbox escalation once when sandboxing could be responsible, before treating the watcher as unavailable. Respect permission denials; do not bypass denied commands or upload consent. If registration fails because the watcher is unavailable (for example, connection refused, a missing socket, or an unknown control key), report the error once and continue the user's authorized work, including edits, commits, and PR creation, with automatic review unavailable. A watcher outage is not a permission denial. Do not claim unreviewed edits were reviewed, start a substitute watcher, guess another key, or require the user to restart the chat. When delivering work with unreviewed edits, disclose unavailable review coverage in the final answer if registration failed. Review failures stop review handling, not the user's task; respect any explicit user requirement to wait for review. ", watching.Quote(executable), key)
 }
 
 func watchResponseFileInstructions(command, fileName, payload string) string {

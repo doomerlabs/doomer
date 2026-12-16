@@ -206,3 +206,60 @@ func TestQuickReviewSubmitsAssessmentWithCapturedDiffHash(t *testing.T) {
 		t.Fatalf("the submission did not refer to the assessed patch: %+v", input)
 	}
 }
+
+type quickTimeoutClient struct {
+	lifecycleFixture
+	err     error
+	failure string
+}
+
+func (c *quickTimeoutClient) StartWorkspace(_ context.Context, _ string, in adversarylabs.WorkspaceSubmission) (adversarylabs.WorkspaceReview, error) {
+	return adversarylabs.WorkspaceReview{ID: in.ReviewID, Early: &adversarylabs.WorkspaceAssessment{Status: "unavailable", FailureCode: c.failure}}, c.err
+}
+
+func TestQuickServiceTimeoutPreservesFailureDiagnostics(t *testing.T) {
+	repo := makeRepository(t, t.TempDir(), "repo")
+	baseline, err := initialEditFiles(t.Context(), repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "file.txt"), []byte("updated\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := capture(t.Context(), repo, baseline)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name            string
+		err             error
+		failure, status string
+	}{
+		{"transport", fmt.Errorf("submit: %w", context.DeadlineExceeded), "", QuickTimedOut},
+		{"gateway", &adversarylabs.ResponseError{StatusCode: 504}, "", QuickTimedOut},
+		{"triage", &adversarylabs.ResponseError{StatusCode: 503, Code: "triage_timeout"}, "", QuickTimedOut},
+		{"assessment", nil, "timeout", QuickTimedOut},
+		{"context", nil, "repository_context_timeout", QuickTimedOut},
+		{"cancelled", context.Canceled, "", "unavailable"},
+		{"agent timeout", adversarylabs.ErrAgentAssessmentExpired, "", "unavailable"},
+		{"invalid", nil, "invalid_snapshot", "unavailable"},
+		{"untrusted text", errors.New("timeout"), "", "unavailable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &quickTimeoutClient{err: tc.err, failure: tc.failure}
+			cfg := Config{ID: "watch", RequireHypotheses: true, editBaseline: baseline}
+			cfg.hypotheses = func(context.Context, string, string, int) ([]adversarylabs.WorkspaceHypothesis, error) {
+				return []adversarylabs.WorkspaceHypothesis{}, nil
+			}
+			cfg.lifecycle = newReviewLifecycle(client, cfg, repo, snapshot, 1, time.Now())
+			result := review(t.Context(), client, cfg, repo, snapshot, 1)
+			if result.Status != tc.status {
+				t.Fatalf("unexpected result: %+v", result)
+			}
+			event := client.events[len(client.events)-1]["event"].(map[string]any)
+			if event["stage"] != "result_delivery" || event["state"] != "failed" || event["error_code"] == nil {
+				t.Fatalf("missing service diagnostic: %v", event)
+			}
+		})
+	}
+}
