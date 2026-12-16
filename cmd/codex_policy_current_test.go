@@ -180,9 +180,9 @@ func TestCodexQuickPolicyRequiresReviewedFullPolicy(t *testing.T) {
 	}
 	// A review of an earlier command scope must not silently approve a new one.
 	command := codexCurrentPolicyText(proposedCodexReviewPolicy(consent).ExtraPolicy, mustExecutable(), path)
-	previous := strings.Replace(command, codexAssessmentInstructions, "", 1)
-	if previous == command || strings.Contains(previous, codexAssessmentInstructions) {
-		t.Fatal("expected exactly one new assessment instruction block in the current scope")
+	previous := strings.Replace(command, codexRegistrationInstructions, "", 1)
+	if previous == command || strings.Contains(previous, "watch add") {
+		t.Fatal("expected one request-scoped registration instruction in the current scope")
 	}
 	data, err := patchCodexAutoReviewString(legacy, codexPolicyCurrent, base+previous)
 	if err != nil {
@@ -198,6 +198,9 @@ func TestCodexQuickPolicyRequiresReviewedFullPolicy(t *testing.T) {
 	store := managed.Store{Root: t.TempDir()}
 	old := *proposal
 	old.ExtraPolicy = previous
+	if codexReviewPolicyProposalDigest(store, &old) == codexReviewPolicyProposalDigest(store, proposal) {
+		t.Fatal("a prior approval must not authorize the new registration scope")
+	}
 	if err := declineCodexReviewPolicy(store, &old); err != nil {
 		t.Fatal(err)
 	}
@@ -209,6 +212,52 @@ func TestCodexQuickPolicyRequiresReviewedFullPolicy(t *testing.T) {
 	}
 	if got, err := codexAutoReviewString(proposal.updatedConfig, codexPolicyCurrent); err != nil || got != base+command {
 		t.Fatal("proposal must preserve all baseline rules and replace only known scope", err)
+	}
+}
+
+func TestCodexRegistrationScopeMigration(t *testing.T) {
+	path, full := currentCodexFixture(t)
+	detectedCodexVersion = func(context.Context) string { return "0.177.3" }
+	consent := managedConsentEvidence{Account: "fixture", Agent: "codex", Service: "https://example.test/api", Profile: "default", CredentialDirectory: t.TempDir(), Repository: "checkout"}
+	block := proposedCodexReviewPolicy(consent).ExtraPolicy
+	header := codexCommandScopeHeader(block, mustExecutable(), path)
+	current := codexCurrentPolicyText(block, mustExecutable(), path)
+	for _, rule := range []string{"watch add DIRECTORY --control KEY", "one approved checkout", "active key from this turn's Doomer hook", "without --control", "watch hypotheses"} {
+		if !strings.Contains(current, rule) {
+			t.Fatalf("missing registration or assessment constraint %q", rule)
+		}
+	}
+	state := agentHookState{CredentialDirs: map[string]string{consent.Service: consent.CredentialDirectory}}
+	const custom = "Keep this rule.\n"
+	for _, previous := range []string{header + codexCommandScopeInstructions, header + codexAssessmentInstructions + codexCommandScopeInstructions} {
+		data, err := patchCodexAutoReviewString(full, codexPolicyCurrent, previous+custom)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		proposal, _, err := inspectCodexReviewPolicy(consent)
+		if err != nil || proposal.State != "migration_required" {
+			t.Fatal(proposal, err)
+		}
+		if err := applyReviewedCodexPolicy(t.Context(), proposal, consent); err != nil {
+			t.Fatal(err)
+		}
+		updated, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := codexAutoReviewString(updated, codexPolicyCurrent); err != nil || got != custom+current {
+			t.Fatal("migration must replace only the old scope and keep custom rules", err)
+		}
+		if p, _, err := inspectCodexReviewPolicy(consent); err != nil || p.State != "configured" {
+			t.Fatal("repeated inspection proposed another migration", err)
+		}
+	}
+	edited := strings.Replace(current, "one approved checkout", "only this checkout", 1)
+	if got := stripNodeCodexPolicies(current+custom+edited, state, nil); got != custom+edited {
+		t.Fatal("uninstall must remove only the unmodified registration scope")
 	}
 }
 
