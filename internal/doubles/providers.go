@@ -127,7 +127,7 @@ func gitHandler(dir string) http.Handler {
 }
 
 var loginPage = template.Must(template.New("login").Parse(`<!doctype html>
-<html lang="en"><meta charset="utf-8"><title>Doomer Test · Google sign-in</title>
+<html lang="en"><meta charset="utf-8"><link rel="icon" href="data:,"><title>Doomer Test · Google sign-in</title>
 <style>body{font:16px system-ui;margin:12vh auto;padding:1em;max-width:24em}input,button{font:inherit;padding:.6em}input{display:block;width:100%;box-sizing:border-box;margin:8px 0 20px}button{cursor:pointer}</style>
 <h1>Google sign-in</h1><p>Doomer Test · Use a synthetic .test address.</p>
 <form method="post"><input type="hidden" name="state" value="{{.}}">
@@ -213,4 +213,20 @@ func (g *loginProvider) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+// Check the protocol route before applying a fault so unrelated traffic cannot
+// satisfy a strict test. The provider still validates the payload and grants.
+func providerRoute(kind string, r *http.Request) bool {
+	route := r.Method + " " + r.URL.Path
+	switch kind {
+	case "git":
+		return route == "GET /info/refs" && r.URL.Query().Get("service") == "git-upload-pack" || route == "POST /git-upload-pack"
+	case "google-login":
+		switch route {
+		case "GET /o/oauth2/v2/auth", "POST /o/oauth2/v2/auth", "POST /token", "GET /v1/userinfo":
+			return true
+		}
+	}
+	return false
 }

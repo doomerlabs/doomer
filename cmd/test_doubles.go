@@ -24,6 +24,7 @@ func newTestCommand(app *application.App, api, profile *string) *cobra.Command {
 		Example: "doomer test record github --upstream https://api.github.com\ndoomer test serve github --failure-rate 0.1\ndoomer test verify github --upstream https://api.github.com"}
 	root := group.PersistentFlags().String("dir", ".doomer/doubles", "Directory containing doubles")
 	control := group.PersistentFlags().Int("control-port", 4100, "Local control API port")
+	group.AddCommand(testInventory(root, false), testInventory(root, true), testRun(root))
 	group.AddCommand(testRecord(root), testUse(root), testServe(root, control), testVerify(root, false), testVerify(root, true))
 	for _, action := range []string{"logs", "reset", "fault"} {
 		group.AddCommand(testControl(control, action))
@@ -127,6 +128,7 @@ func testRecord(root *string) *cobra.Command {
 
 func testVerify(root *string, refresh bool) *cobra.Command {
 	var opts doubles.VerifyOptions
+	var report string
 	var tokenEnv string
 	verb, short := "verify", "Compare recorded responses with the live upstream"
 	if refresh {
@@ -149,11 +151,27 @@ func testVerify(root *string, refresh bool) *cobra.Command {
 				return errors.New("specified token environment variable is empty")
 			}
 		}
+		if report != "" {
+			if selected {
+				return errors.New("--report requires a whole double")
+			}
+			opts.Report = func(digest, status string) error {
+				file, err := os.OpenFile(report, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+				if err != nil {
+					return err
+				}
+				err = json.NewEncoder(file).Encode(map[string]string{"version": "doomer.test/verification/v1", "name": name, "sha256": digest, "status": status, "checkedAt": time.Now().UTC().Format(time.RFC3339)})
+				return errors.Join(err, file.Close())
+			}
+		}
 		return doubles.Verify(cmd.Context(), filepath.Join(*root, name), id, opts, cmd.OutOrStdout())
 	}}
 	cmd.Flags().StringVar(&opts.Upstream, "upstream", "", "Expected live origin, checked before sending requests")
 	_ = cmd.MarkFlagRequired("upstream")
 	cmd.Flags().StringVar(&tokenEnv, "token-env", "", "Environment variable containing a bearer token")
+	if !refresh {
+		cmd.Flags().StringVar(&report, "report", "", "Write a complete verification result to a new JSON file")
+	}
 	cmd.Flags().BoolVar(&opts.AllowWrites, "allow-writes", false, "Replay modifying requests against the live upstream")
 	return cmd
 }

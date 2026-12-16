@@ -2,6 +2,66 @@
 
 Use `doomer test` to run local substitutes for backend services. You can exercise them by hand, with Playwright, or from a CI job.
 
+## Run a project scenario
+
+Use a CLI build with `doomer test run`. Start with `doomer test list` and
+`doomer test inspect github` to see existing doubles, routes, response counts
+and overrides. Both commands support `--json`. Inspect prints recorded paths,
+which can contain private values.
+
+For a runnable example, save this as
+`.doomer/doubles/github/recordings/repo.yaml` in an empty project.
+
+```yaml
+version: doomer.test/v1
+request: {method: GET, path: /repo}
+responses: [{status: 200, body: {id: 42}}]
+```
+
+Create `.doomer/test.yaml` and bind the URL to the variable your client reads.
+
+```yaml
+services:
+  api:
+    double: github
+    env: GITHUB_API_URL
+scenarios:
+  rate-limit:
+    services: [api]
+    faults:
+      api: {failureRate: 1, failureCode: 429}
+```
+
+Run both cases with Node 20 or newer. The command after `--` can be your usual
+test runner. The assertions below check the responses directly.
+
+```sh
+doomer test run -- node -e 'fetch(process.env.GITHUB_API_URL+"/repo").then(r=>require("node:assert").equal(r.status,200))'
+doomer test run --scenario rate-limit --report run.json -- node -e 'fetch(process.env.GITHUB_API_URL+"/repo").then(r=>require("node:assert").equal(r.status,429))'
+```
+
+- With no scenario, all services run without injected faults. Each invocation
+  allocates fresh loopback ports and closes them after the command exits.
+  For multiple origins, use `envs: [AUTH_URL, TOKEN_URL, PROFILE_URL]` in the
+  recording's origin order. Set `--config PATH` or `--dir PATH` to change
+  the project file or doubles directory independently.
+- Strict mode requires a successful command, at least one route hit per selected
+  service and zero misses. A provider route hit does not prove the login or clone
+  succeeded. Assert application behavior in your test. `--strict=false` disables
+  the hit and miss requirements. The runner only changes the specified variables.
+  Other traffic can still go live. Use isolated credentials and network controls.
+- Faults support `failureRate`, `failureCode`, `disconnectRate`, `latency: 250ms`,
+  `jitter: 20ms`, `bandwidth` (bytes per second), and `cutAfter` (bytes).
+  Use `--seed` for repeatable decisions given the same request order (default 42).
+- Pin a service with `sha256` from `test list`. This covers recording and override
+  filenames and contents. The private upload version also includes package metadata
+  and is a separate digest. Review changes before updating a pin.
+- Use a fresh report filename per CI job. The CLI refuses to overwrite files.
+  Archive the JSON even when the test fails. It includes the scenario, seed,
+  strict setting, outcome, faults, digests and request counts. Report durations
+  use nanoseconds. Request bodies, environment values and child logs stay out of
+  the report. Setup errors can occur before the report is created.
+
 ## Try a browser login from a Node app
 
 Run your normal development command under the CLI. Pick a new recording name. The name has no effect on which provider is recorded.
@@ -228,3 +288,19 @@ curl -X POST http://127.0.0.1:4100/doubles/github/fault \
 ```
 
 Other fields are `disconnectRate`, `jitter`, `bandwidth` and `cutAfter`. The two probabilities must sum to at most one. In CI start a separate process per worker and terminate it on teardown. Only replay binds to the address set by `--host`.
+
+## Share a verification with the workspace
+
+For an approved static recording, set UPSTREAM to its trusted origin. From the
+repository root, write a new file and inspect it before committing.
+
+```sh
+mkdir -p .doomer/verifications
+doomer test verify github --upstream "$UPSTREAM" --report .doomer/verifications/github.json
+```
+
+The report includes the name, content digest, UTC timestamp and matched or
+drift status. Drift still exits nonzero. Transport errors and incomplete checks
+produce no report. To replace an existing result, write to a new path and review
+it before replacing the previous file. Test reads the committed result from the
+default branch. It is repository-provided evidence, not a signed attestation.

@@ -183,6 +183,7 @@ func compare(before, after Response, rules *Rules) (Response, []string) {
 type VerifyOptions struct {
 	Upstream, Token      string
 	Refresh, AllowWrites bool
+	Report               func(digest, status string) error
 }
 
 // A deadline can race with a more specific transport or body read error.
@@ -258,6 +259,7 @@ func Verify(ctx context.Context, dir, id string, o VerifyOptions, out io.Writer)
 		return err
 	}
 	found := false
+	complete := true
 	var failures []error
 	var updates []Entry
 	for _, e := range entries {
@@ -270,6 +272,7 @@ func Verify(ctx context.Context, dir, id string, o VerifyOptions, out io.Writer)
 		}
 		res, err := o.fetch(ctx, e)
 		if err != nil {
+			complete = false
 			failures = append(failures, fmt.Errorf("%s: %w", e.ID, err))
 			continue
 		}
@@ -289,6 +292,15 @@ func Verify(ctx context.Context, dir, id string, o VerifyOptions, out io.Writer)
 	}
 	if !found {
 		return fmt.Errorf("unknown interaction %q", id)
+	}
+	if complete && o.Report != nil && id == "" && !o.Refresh && ctx.Err() == nil {
+		status := "matched"
+		if len(failures) > 0 {
+			status = "drift"
+		}
+		if err := o.Report(files.Digest(), status); err != nil {
+			failures = append(failures, err)
+		}
 	}
 	if len(failures) > 0 {
 		return errors.Join(failures...)
