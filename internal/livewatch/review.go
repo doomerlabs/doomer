@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"net/http"
 	"sort"
 	"strconv"
 	"strings"
@@ -99,11 +101,33 @@ func diffLines(data []byte) []string {
 	return lines
 }
 
+// QuickTimedOut is an incomplete, best-effort agent result. Keep service
+// timeouts distinct from denials, invalid assessments and local IPC failures.
+const QuickTimedOut = "timed_out"
+
+func quickServiceTimeout(ctx context.Context, err error) bool {
+	var response *adversarylabs.ResponseError
+	if errors.As(err, &response) {
+		return response.Code == "triage_timeout" || response.StatusCode == http.StatusRequestTimeout ||
+			response.StatusCode == http.StatusGatewayTimeout || response.StatusCode == 524 // Cloudflare origin timeout
+	}
+	// A gateway response identifies the service even if the job is ending.
+	// A transport deadline alone can come from our own watch context.
+	if ctx.Err() != nil {
+		return false
+	}
+	var transport net.Error
+	return errors.Is(err, context.DeadlineExceeded) || errors.As(err, &transport) && transport.Timeout()
+}
+
 func review(ctx context.Context, client Client, cfg Config, repo string, capture sourcesnapshot.Capture, revision int) Result {
 	result := Result{Repository: repo, Status: "unavailable"}
 	fail := func(err error) Result {
 		cfg.lifecycle.failure("result_delivery", err, cfg.assessment)
 		result.Error = err.Error()
+		if cfg.RequireHypotheses && quickServiceTimeout(ctx, err) {
+			result.Status = QuickTimedOut
+		}
 		return result
 	}
 	manifest, err := sourcesnapshot.DecodeWorkspace(capture.Bytes)
@@ -205,6 +229,9 @@ func review(ctx context.Context, client Client, cfg Config, repo string, capture
 			result.Status, result.Leads = current.Early.Status, current.Early.Leads
 			if result.Status == "unavailable" {
 				result.Error = current.Early.FailureCode
+				if cfg.RequireHypotheses && (result.Error == "timeout" || result.Error == "repository_context_timeout") {
+					result.Status = QuickTimedOut
+				}
 			}
 			if result.Status == "ready" {
 				cfg.lifecycle.event("result_delivery", "completed")

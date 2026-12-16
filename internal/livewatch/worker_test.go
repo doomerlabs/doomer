@@ -342,7 +342,8 @@ func TestStopDrainsLatestEditBeforeWorkerExits(t *testing.T) {
 	}
 	select {
 	case <-client.started:
-	case <-time.After(time.Second):
+	case <-time.After(5 * time.Second):
+		// Allow Git discovery to finish before starting the Stop drain test.
 		t.Fatal("first review never started")
 	}
 	if err := os.WriteFile(filepath.Join(repo, "file.txt"), []byte("final edit\n"), 0600); err != nil {

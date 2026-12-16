@@ -38,6 +38,17 @@ type repository struct {
 	result            *Result
 	cancel            context.CancelFunc
 }
+
+func (r *repository) timedOut() bool {
+	return r.result != nil && r.result.Status == QuickTimedOut
+}
+
+// A submitted job may still be running for the service after the
+// agent's deadline. Do not wait on that job again at the next checkpoint.
+func (r *repository) waiting() bool {
+	return (r.running || r.pending) && !r.timedOut()
+}
+
 type completion struct {
 	content   reviewContent
 	duplicate bool
@@ -386,7 +397,7 @@ func (w *worker) scanDirectory(ctx context.Context, directory string, initial, f
 			r = &repository{baseline: baseline, observed: fingerprint, pending: !initial}
 			w.repos[path] = r
 			w.sourceChanged = w.sourceChanged || !initial
-		} else if fingerprint != r.observed {
+		} else if !r.timedOut() && fingerprint != r.observed {
 			r.observed = fingerprint
 			r.pending = true
 			w.sourceChanged = true
@@ -613,7 +624,7 @@ func (w *worker) response(timeout bool) Response {
 	}
 
 	for path, r := range w.repos {
-		if timeout && (r.running || r.pending) {
+		if timeout && r.waiting() {
 			response.Results = append(response.Results, Result{Repository: path, Status: "unavailable", Error: "review did not finish before watch stopped"})
 		} else if r.result != nil {
 			response.Results = append(response.Results, *r.result)
@@ -637,7 +648,7 @@ func (w *worker) otherReviewPending(requests []HypothesisRequest) bool {
 	}
 	for path, repo := range w.repos {
 		revision, hasRequest := waiting[path]
-		if repo.pending || (repo.running && (!hasRequest || revision != repo.version)) {
+		if repo.waiting() && (repo.pending || !hasRequest || revision != repo.version) {
 			return true
 		}
 	}
@@ -733,12 +744,14 @@ func (w *worker) finishCodexJobs(ctx context.Context, response Response) {
 			return
 		}
 	}
+	timedOut := false
 	for _, result := range response.Results {
+		timedOut = timedOut || result.Status == QuickTimedOut
 		if result.Error != "" {
 			return
 		}
 	}
-	if !response.ReviewPending {
+	if !response.ReviewPending && !timedOut {
 		// Ordinary successful reviews keep their independent preparation.
 		w.background.Wait()
 		return
@@ -854,7 +867,7 @@ func (w *worker) run(ctx context.Context) error {
 			w.collectFindings()
 			busy := false
 			for _, r := range w.repos {
-				busy = busy || r.running || r.pending
+				busy = busy || r.waiting()
 			}
 			if busy || hasPendingFeedback(w.response(false)) {
 				if terminalTimer != nil {
@@ -871,7 +884,7 @@ func (w *worker) run(ctx context.Context) error {
 		if len(closing) > 0 {
 			busy := false
 			for _, r := range w.repos {
-				busy = busy || r.running || r.pending
+				busy = busy || r.waiting()
 			}
 			if !busy && w.cfg.NoticesReady != nil {
 				select {
@@ -915,6 +928,12 @@ func (w *worker) run(ctx context.Context) error {
 			_ = w.closeListener()
 			return nil
 		case task := <-w.hypothesisReady:
+			// Triage can finish after the agent stopped waiting. Release the
+			// job without handing an expired assessment to the agent.
+			if repo := w.repos[task.request.Repository]; repo != nil && repo.timedOut() {
+				repo.cancel()
+				continue
+			}
 			w.hypotheses[task.request.ID] = task
 		case command := <-w.controls:
 			// Status probes bypass this loop and do not extend either deadline.
@@ -1059,6 +1078,17 @@ func (w *worker) run(ctx context.Context) error {
 			w.schedule(ctx)
 		case <-deadline:
 			w.collectFindings()
+			if w.cfg.RequireHypotheses {
+				// Keep the timeout as this turn's result for each slow repo.
+				// Already submitted work can finish and report its lifecycle,
+				// but must not create a new handoff or warning at Stop.
+				for path, repo := range w.repos {
+					if repo.waiting() {
+						repo.result = &Result{Repository: path, Status: QuickTimedOut}
+						repo.pending = false
+					}
+				}
+			}
 			response := w.response(true)
 			stop := false
 			for _, command := range closing {
@@ -1078,6 +1108,12 @@ func (w *worker) run(ctx context.Context) error {
 		case done := <-w.completed:
 			if r := w.repos[done.path]; r != nil && r.version == done.version {
 				r.running = false
+				if r.timedOut() {
+					if w.cfg.Report != nil {
+						w.cfg.Report(done.result)
+					}
+					continue
+				}
 				if done.duplicate {
 					// Retain the ready result, including any recorded decisions.
 					w.schedule(ctx)
@@ -1112,6 +1148,9 @@ func (w *worker) run(ctx context.Context) error {
 				}
 				r.retriedAssessment = false
 				r.result = &done.result
+				if r.timedOut() {
+					r.pending = false
+				}
 				if strings.Contains(done.result.Error, errAgentResponseTimeout.Error()) {
 					turnEnded = true
 					for _, pending := range w.repos {

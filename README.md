@@ -103,6 +103,13 @@ sent to the existing workspace review feedback API as `fixed`, `dismissed`, or
 `deferred`, with agreement and a reason. An unanswered finding stays unanswered
 until the service confirms the response was saved.
 
+Automatic Quick review is best effort. If the service times out or takes longer
+than the watcher can wait, `watch results` returns `quick_timed_out: true` and
+`complete: false`. When no other work remains, `next_action: continue_task`
+ends review handling for the turn. The agent skips the timeout message and
+Stop stays silent even if a finding arrives later. A timeout leaves the review
+undecided. Other repositories, service advisories and PR reviews are independent.
+
 Each turn starts with a baseline of existing changes. Codex Quick watches
 the containing checkout or the plain working directory. The PreToolUse hook
 registers other checkouts when an edit names a file or a recognized shell write
