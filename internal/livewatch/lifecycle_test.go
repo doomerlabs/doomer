@@ -209,11 +209,15 @@ func TestQuickReviewSubmitsAssessmentWithCapturedDiffHash(t *testing.T) {
 
 type quickTimeoutClient struct {
 	lifecycleFixture
+	cancel  context.CancelFunc
 	err     error
 	failure string
 }
 
 func (c *quickTimeoutClient) StartWorkspace(_ context.Context, _ string, in adversarylabs.WorkspaceSubmission) (adversarylabs.WorkspaceReview, error) {
+	if c.cancel != nil {
+		c.cancel()
+	}
 	return adversarylabs.WorkspaceReview{ID: in.ReviewID, Early: &adversarylabs.WorkspaceAssessment{Status: "unavailable", FailureCode: c.failure}}, c.err
 }
 
@@ -246,13 +250,19 @@ func TestQuickServiceTimeoutPreservesFailureDiagnostics(t *testing.T) {
 		{"untrusted text", errors.New("timeout"), "", "unavailable"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
 			client := &quickTimeoutClient{err: tc.err, failure: tc.failure}
+			if tc.name == "gateway" {
+				// The service response can race the end of the watch job.
+				client.cancel = cancel
+			}
 			cfg := Config{ID: "watch", RequireHypotheses: true, editBaseline: baseline}
 			cfg.hypotheses = func(context.Context, string, string, int) ([]adversarylabs.WorkspaceHypothesis, error) {
 				return []adversarylabs.WorkspaceHypothesis{}, nil
 			}
 			cfg.lifecycle = newReviewLifecycle(client, cfg, repo, snapshot, 1, time.Now())
-			result := review(t.Context(), client, cfg, repo, snapshot, 1)
+			result := review(ctx, client, cfg, repo, snapshot, 1)
 			if result.Status != tc.status {
 				t.Fatalf("unexpected result: %+v", result)
 			}

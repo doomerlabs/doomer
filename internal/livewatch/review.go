@@ -120,7 +120,7 @@ func review(ctx context.Context, client Client, cfg Config, repo string, capture
 	fail := func(err error) Result {
 		cfg.lifecycle.failure("result_delivery", err, cfg.assessment)
 		result.Error = err.Error()
-		if cfg.RequireHypotheses && ctx.Err() == nil && quickServiceTimeout(err) {
+		if cfg.RequireHypotheses && quickServiceTimeout(err) {
 			result.Status = QuickTimedOut
 		}
 		return result

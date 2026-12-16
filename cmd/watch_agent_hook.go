@@ -317,8 +317,8 @@ func runAgentWatchHook(c *cobra.Command, home, agent string, event ...string) (m
 				}
 			}
 			report := makeFeedbackReport(result)
-			// A timeout alone ends automatic review without a banner or a
-			// continuation. Other work and advisory delivery retain priority.
+			// With no pending handoff or advisory, finish closes the worker's
+			// listener before replying. A second cancel would hit a closed socket.
 			if report.NextAction == continueTask {
 				return empty, nil
 			}

@@ -132,7 +132,7 @@ func watchAgentContext(key string, directory ...string) map[string]any {
 
 const continueTask = "continue_task"
 
-const quickTimeoutInstructions = "Automatic Quick review is best effort. When quick_timed_out=true, follow next_action. For continue_task, end review handling for this turn. Continue the user's task without mentioning the timeout, incomplete coverage or missing decisions in progress updates or the final answer. Do not retry that review or claim it completed. Report its status only if the user explicitly requests it or requires a completed review. Handle other findings, errors and required advisories normally."
+const quickTimeoutInstructions = "Automatic Quick review is best effort. When quick_timed_out=true, follow next_action. If the user explicitly requires a completed review, report the blocker and wait before delivering the gated work. Otherwise, for continue_task, stop waiting for this review. Check results again only for new edits or other pending work. Continue the user's task without mentioning the timeout, incomplete coverage or missing decisions in progress updates or the final answer. Do not retry that review or claim it completed. Report its status only if the user explicitly requests it or requires a completed review. Handle other findings, errors and required advisories normally."
 
 const codexDenialInstructions = "If the approval reviewer or the user denies a Doomer command, stop review handling for this turn, including after further edits. Do not retry, refresh results, or submit another assessment. Continue the authorized task and explain the incomplete review once in the final answer."
 
