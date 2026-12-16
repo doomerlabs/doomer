@@ -482,9 +482,13 @@ func validateMDMSigning(path string, workflow *yaml.Node) {
 		fail("MDM signing must run on release tags")
 	}
 	requirePermissions(workflow, "MDM signing workflow", map[string]string{"actions": "read", "contents": "read"})
+	const signingRunner = "depot-macos-15"
+	if scalar(requiredValue(workflow, "jobs", "package-preflight", "runs-on")) != signingRunner {
+		fail("MDM package preflight must use the same Depot Mac as signing")
+	}
 	job := requiredValue(workflow, "jobs", "sign")
-	if scalar(value(job, "runs-on")) != "macos-15" || scalar(value(job, "environment")) != "mdm-release" {
-		fail("MDM signing must use a native Mac and its protected signing environment")
+	if scalar(value(job, "runs-on")) != signingRunner || scalar(value(job, "environment")) != "mdm-release" {
+		fail("MDM signing must use the Depot macOS 15 runner and its protected signing environment")
 	}
 	tag, inputs, sign := -1, -1, -1
 	for i, step := range steps(job) {
@@ -511,7 +515,10 @@ func validateMDMSigning(path string, workflow *yaml.Node) {
 
 	signatures := requiredValue(workflow, "jobs", "verify-package-signature")
 	requireExactSet(value(signatures, "needs"), "MDM signature verification dependencies", "sign")
-	requireExactSet(requiredValue(signatures, "strategy", "matrix", "os"), "MDM signature verification macOS versions", "macos-15", "macos-26", "xcode-27")
+	if scalar(requiredValue(signatures, "runs-on")) != "${{ matrix.os }}" {
+		fail("MDM signature verification must run on each operating system in the matrix")
+	}
+	requireExactSet(requiredValue(signatures, "strategy", "matrix", "os"), "MDM signature verification runners", "depot-macos-15", "depot-macos-26", "depot-macos-27")
 	for _, step := range []string{"Verify a published signed package", "Verify the signed release packages"} {
 		if !nodeContains(findStep(signatures, step), "TestMDMRealPackageSignature") || nodeContains(signatures, "secrets.") {
 			fail("Native verification must run the updater verifier on signed packages without signing secrets")

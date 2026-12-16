@@ -124,6 +124,14 @@ alone. The bootstrap pins the signing identity used for later downloads.
 Renewal under the same identity needs no new bootstrap. An identity change
 requires a new signed bootstrap upload.
 
+The MDM workflow runs in GitHub Actions on [Depot Mac runners](https://depot.dev/docs/github-actions/runner-types).
+Package preflight and tag signing use `depot-macos-15`. Signature verification
+uses `depot-macos-15`, `depot-macos-26`, and `depot-macos-27`. The Depot
+GitHub Actions integration must have runner access to this public repository.
+If a job stays queued, check runner group access and Depot capacity before
+retrying. GitHub stores the signing secrets and passes them to the Depot
+runner only for the signing step. GitHub Actions retains the signed artifact.
+
 Each stable or beta CLI tag produces only `Doomer-MDM-VERSION.pkg` for
 automatic managed updates. The native signing workflow verifies the GitHub
 CLI manifest and both macOS archives, combines those exact binaries, and
