@@ -35,7 +35,7 @@ grep -Fq 'publish-homebrew mode rejects GITHUB_TOKEN' scripts/publish-homebrew.s
 grep -Fq 'version `dev`' README.md || fail 'go install version semantics missing'
 
 go run ./scripts/verify-ci-contract.go
-if command -v actionlint >/dev/null; then actionlint .depot/workflows/*.yml; fi
+if command -v actionlint >/dev/null; then actionlint -config-file .depot/actionlint.yaml .depot/workflows/*.yml; fi
 if command -v shellcheck >/dev/null; then shellcheck scripts/publish-homebrew.sh scripts/test-release-contract.sh; fi
 
 [[ ! -e dist ]] || fail 'contract test requires absent dist directory'

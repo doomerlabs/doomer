@@ -116,7 +116,7 @@ many CLI releases.
 To publish a bootstrap, use a separate annotated tag such as
 `mdm-bootstrap-2026.11.20.1` at a verified main commit. Pick a fresh CalVer
 above any existing bootstrap receipt for that deployment. The
-[native workflow](../.github/workflows/mdm-release.yml) builds and signs the
+[Depot release workflow](../.depot/workflows/release.yml) builds and signs the
 universal downloader, verifies the package on macOS 15, 26, and 27, and
 publishes the package and `checksums.txt` to that tag's GitHub release.
 Bootstrap publication leaves the GitHub latest CLI release and channel feeds
@@ -124,41 +124,40 @@ alone. The bootstrap pins the signing identity used for later downloads.
 Renewal under the same identity needs no new bootstrap. An identity change
 requires a new signed bootstrap upload.
 
-The MDM workflow runs in GitHub Actions on [Depot Mac runners](https://depot.dev/docs/github-actions/runner-types).
-Package preflight and tag signing use `depot-macos-15`. Signature verification
-uses `depot-macos-15`, `depot-macos-26`, and `depot-macos-27`. GitHub stores
-the signing secrets and passes them to the Depot runner only for the signing
-step. GitHub Actions retains the signed artifact.
+The [Depot CI preflight](../.depot/workflows/mdm-preflight.yml) builds and
+installs unsigned test packages on macOS 15. It also checks a pinned public
+package with the real updater on macOS 15, 26, and 27. Confirm these checks
+pass before tagging. Pull requests use no Apple signing credentials.
 
-Before tagging, confirm the PR preflight and all three signature checks pass.
-If they stay queued, check [Depot Managed Runners access](https://depot.dev/docs/github-actions/troubleshooting)
-and Mac capacity. The app needs access to this repository and GitHub's Default
-runner group must allow this public repository. Depot CI uses a separate
-integration.
+Before the first release, provision `MDM_INSTALLER_P12_BASE64` and
+`MDM_INSTALLER_P12_PASSWORD` in Depot CI for `doomerlabs/doomer`, workflow
+`release.yml`, environment `mdm-release`. Verify access is limited to trusted
+release refs for both tag families and denied to feature branches and PRs.
+[Depot secret selectors](https://depot.dev/docs/ci/how-to-guides/manage-secrets-and-variables)
+do not inherit GitHub environment protection rules. Workflow and environment
+names alone cannot restrict who can edit a workflow and access its secrets.
+Keep signing disabled until the access restrictions are verified.
 
-Each stable or beta CLI tag produces only `Doomer-MDM-VERSION.pkg` for
-automatic managed updates. The native signing workflow verifies the GitHub
-CLI manifest and both macOS archives, combines those exact binaries, and
-signs the staged runtime package. Before either type of tag, provision
-`MDM_INSTALLER_P12_BASE64` and `MDM_INSTALLER_P12_PASSWORD` in the protected
-`mdm-release` GitHub environment. If deployment rules restrict tag names,
-include both CLI release tags and `mdm-bootstrap-*` tags.
+On CLI tags, the Depot signing job waits for GitHub release publication.
+It checks the tag commit, manifest and both macOS archives from the same
+Depot build, combines those binaries and signs `Doomer-MDM-VERSION.pkg` on
+macOS 15. Bootstrap tags skip CLI publication and build the downloader
+directly. Only the signing step receives the certificate and password.
 
-Both the managed runtime package and its `mdm-release.json` are published
-under `https://downloads.doomer.ai/cli/releases/VERSION/`. Depot verifies
-the signing run's tag and commit, checks the artifact and its source release
-manifest, then verifies the public downloads before adding the
-`managed_package` version and manifest digest to `cli/beta.json` or
-`cli/stable.json`. Legacy packages and previously published bootstraps
-remain available at their original URLs.
+Both tag types require signature verification on macOS 15, 26, and 27
+before publishing the installer. CLI downloads and Homebrew can still
+publish if signing fails. For runtime packages, `publish-mdm-r2` checks the
+signed package against the CLI release manifest and verifies the public
+downloads under `https://downloads.doomer.ai/cli/releases/VERSION/` before
+adding the `managed_package` version and manifest digest to `cli/beta.json`
+or `cli/stable.json`.
 
-Depot waits up to 120 minutes for signing, native verification, and runner
-scheduling. If signing fails, rerun it and retry `publish-mdm-r2` on the
-same tag. The native workflow reuses its retained artifacts on retries.
-After artifact expiration, recover using the exact retained or already
-published bytes with
+Retry the failed jobs in the same Depot run. Reuse the signed artifact
+if signing already succeeded. Timestamped signatures can change on rebuild.
+After artifact expiration, recover with the exact retained or already
+published bytes using
 `publish-r2.py --dir CLI_BUNDLE --version VERSION --mdm-dir MDM_BUNDLE`.
-Timestamped package signatures can change on rebuild. Use the
+Use the
 [pilot deployment guide](https://doomer.ai/docs/installation/managed-deployments#verify-automatic-updates-across-two-releases)
 to verify that the same MDM upload provisions Macs across two releases.
 

@@ -440,10 +440,10 @@ func validateRelease(workflow *yaml.Node) {
 
 	r2 := requiredValue(jobs, "publish-r2")
 	requireExactSet(value(r2, "needs"), "publish-r2 dependencies", "publish-github")
-	requirePermissions(r2, "publish-r2 job", map[string]string{"actions": "read", "contents": "read"})
+	requirePermissions(r2, "publish-r2 job", map[string]string{"contents": "read"})
 	requireJobEnvironment(r2, "publish-r2")
 	r2Publish := "Publish public release downloads"
-	if nodeContains(r2, "scripts/fetch-mdm-release.sh") || nodeContains(r2, "--mdm-dir") || nodeContains(r2, "github.token") {
+	if nodeContains(r2, "--mdm-dir") || nodeContains(r2, "github.token") {
 		fail("CLI R2 publication must be independent of Apple signing")
 	}
 	validatePublicationOrder(r2, "publish-r2", r2Publish)
@@ -452,15 +452,13 @@ func validateRelease(workflow *yaml.Node) {
 
 	mdm := requiredValue(jobs, "publish-mdm-r2")
 	mdmPublish := "Publish signed MDM installer"
-	requireExactSet(value(mdm, "needs"), "publish-mdm-r2 dependencies", "publish-github", "publish-r2")
-	requirePermissions(mdm, "publish-mdm-r2 job", map[string]string{"actions": "read", "contents": "read"})
+	requireExactSet(value(mdm, "needs"), "publish-mdm-r2 dependencies", "publish-github", "publish-r2", "verify-package-signature")
+	requirePermissions(mdm, "publish-mdm-r2 job", map[string]string{"contents": "read"})
 	requireJobEnvironment(mdm, "publish-mdm-r2")
-	fetchMDM := findStep(mdm, "Fetch signed MDM release artifact")
-	if countNodeText(mdm, "github.token") != 1 || !nodeContains(fetchMDM, "github.token") ||
-		!nodeContains(fetchMDM, "scripts/fetch-mdm-release.sh") ||
-		!nodeContains(findStep(mdm, mdmPublish), "--mdm-dir") ||
+	requireArtifactDownload(mdm, "mdm-${{ github.ref_name }}")
+	if nodeContains(mdm, "github.token") || !nodeContains(findStep(mdm, mdmPublish), "--mdm-dir") ||
 		nodeContains(mdm, "DOOMER_RELEASE_SIGNING_KEY") {
-		fail("MDM publication must fetch the signed installer with read-only Actions authority and publish only the managed artifacts and pointer")
+		fail("MDM publication must use the verified Depot artifact and publish only the managed artifacts and pointer")
 	}
 	validatePublicationOrder(mdm, "publish-mdm-r2", mdmPublish)
 	requireNoPublicationCredentials(findStep(mdm, "Verify exact MDM source bundle"), "MDM pre-publication verification step")
@@ -476,19 +474,48 @@ func validateRelease(workflow *yaml.Node) {
 	}
 }
 
-func validateMDMSigning(path string, workflow *yaml.Node) {
-	validatePinnedActions(path, workflow)
-	if !nodeContains(requiredValue(workflow, "on", "push", "tags"), "20*.*.*") {
-		fail("MDM signing must run on release tags")
+func requireArtifactDownload(job *yaml.Node, name string) {
+	for _, step := range steps(job) {
+		if strings.HasPrefix(scalar(value(step, "uses")), "actions/download-artifact@") &&
+			scalar(value(value(step, "with"), "name")) == name {
+			if value(value(step, "with"), "run-id") != nil || value(value(step, "with"), "repository") != nil {
+				fail("artifact %q must come from the current Depot run", name)
+			}
+			return
+		}
 	}
-	requirePermissions(workflow, "MDM signing workflow", map[string]string{"actions": "read", "contents": "read"})
+	fail("missing Depot artifact download %q", name)
+}
+
+func validateMDMSigning(workflow, preflight *yaml.Node) {
+	if len(requiredValue(workflow, "on").Content) != 2 || len(requiredValue(workflow, "on", "push").Content) != 2 {
+		fail("release workflow must only run on tag pushes")
+	}
+	requireExactSet(requiredValue(workflow, "on", "push", "tags"), "release tags", "20*.*.*", "mdm-bootstrap-20*.*.*")
+	if scalar(requiredValue(workflow, "jobs", "build-and-test", "if")) != "startsWith(github.ref, 'refs/tags/20')" {
+		fail("bootstrap tags must skip CLI publication")
+	}
+	requirePermissions(preflight, "MDM preflight", map[string]string{"contents": "read"})
+	if len(requiredValue(preflight, "on").Content) != 2 || value(value(preflight, "on"), "pull_request") == nil ||
+		nodeContains(preflight, "secrets.") || nodeContains(preflight, "environment") {
+		fail("MDM preflight must only run on pull requests without secrets or an environment")
+	}
 	const signingRunner = "depot-macos-15"
-	if scalar(requiredValue(workflow, "jobs", "package-preflight", "runs-on")) != signingRunner {
+	if scalar(requiredValue(preflight, "jobs", "package-preflight", "runs-on")) != signingRunner {
 		fail("MDM package preflight must use the same Depot Mac as signing")
 	}
 	job := requiredValue(workflow, "jobs", "sign")
-	if scalar(value(job, "runs-on")) != signingRunner || scalar(value(job, "environment")) != "mdm-release" {
-		fail("MDM signing must use the Depot macOS 15 runner and its protected signing environment")
+	requireExactSet(value(job, "needs"), "MDM signing dependencies", "publish-github")
+	requireArtifactDownload(job, "release-${{ github.ref_name }}")
+	if scalar(value(job, "runs-on")) != signingRunner || scalar(value(job, "environment")) != "mdm-release" ||
+		!nodeContains(value(job, "if"), "needs.publish-github.result == 'success'") ||
+		!nodeContains(value(job, "if"), "refs/tags/mdm-bootstrap-20") {
+		fail("MDM signing must use Depot macOS 15 after CLI publication or for an independent bootstrap tag")
+	}
+	for _, secret := range []string{"secrets.MDM_INSTALLER_P12_BASE64", "secrets.MDM_INSTALLER_P12_PASSWORD"} {
+		if countNodeText(workflow, secret) != 1 {
+			fail("only the MDM signing step may reference %s", secret)
+		}
 	}
 	tag, inputs, sign := -1, -1, -1
 	for i, step := range steps(job) {
@@ -509,22 +536,31 @@ func validateMDMSigning(path string, workflow *yaml.Node) {
 			sign = i
 		}
 	}
-	if tag < 0 || inputs <= tag || sign <= inputs || nodeContains(workflow, "secrets.R2_") {
+	if tag < 0 || inputs <= tag || sign <= inputs || nodeContains(job, "secrets.R2_") {
 		fail("MDM signing must verify the tag and source archives before signing, without R2 authority")
 	}
 
+	const installer = "mdm-${{ github.ref_name }}"
+	if scalar(requiredValue(findStep(job, "Retain signed installer"), "with", "name")) != installer {
+		fail("signing must retain the versioned installer")
+	}
 	signatures := requiredValue(workflow, "jobs", "verify-package-signature")
 	requireExactSet(value(signatures, "needs"), "MDM signature verification dependencies", "sign")
-	if scalar(requiredValue(signatures, "runs-on")) != "${{ matrix.os }}" {
-		fail("MDM signature verification must run on each operating system in the matrix")
-	}
-	requireExactSet(requiredValue(signatures, "strategy", "matrix", "os"), "MDM signature verification runners", "depot-macos-15", "depot-macos-26", "depot-macos-27")
-	for _, step := range []string{"Verify a published signed package", "Verify the signed release packages"} {
-		if !nodeContains(findStep(signatures, step), "TestMDMRealPackageSignature") || nodeContains(signatures, "secrets.") {
+	requireArtifactDownload(signatures, installer)
+	for verification, step := range map[*yaml.Node]string{
+		requiredValue(preflight, "jobs", "verify-package-signature"): "Verify a published signed package",
+		signatures: "Verify the signed release packages",
+	} {
+		if scalar(requiredValue(verification, "runs-on")) != "${{ matrix.os }}" {
+			fail("MDM signature verification must run on each operating system in the matrix")
+		}
+		requireExactSet(requiredValue(verification, "strategy", "matrix", "os"), "MDM signature verification runners", "depot-macos-15", "depot-macos-26", "depot-macos-27")
+		if !nodeContains(findStep(verification, step), "TestMDMRealPackageSignature") || nodeContains(verification, "secrets.") {
 			fail("Native verification must run the updater verifier on signed packages without signing secrets")
 		}
 	}
 	bootstrap := requiredValue(workflow, "jobs", "publish-bootstrap")
+	requireArtifactDownload(bootstrap, installer)
 	requireExactSet(value(bootstrap, "needs"), "MDM bootstrap publication dependencies", "verify-package-signature")
 	requirePermissions(bootstrap, "MDM bootstrap publication", map[string]string{"contents": "write"})
 	if !nodeContains(value(bootstrap, "if"), "startsWith(github.ref_name, 'mdm-bootstrap-')") ||
@@ -580,8 +616,10 @@ func main() {
 	validatePinnedActions(releasePath, release)
 	validateCI(ci)
 	validateRelease(release)
-	mdmPath := ".github/workflows/mdm-release.yml"
-	validateMDMSigning(mdmPath, parse(mdmPath))
+	mdmPath := ".depot/workflows/mdm-preflight.yml"
+	preflight := parse(mdmPath)
+	validatePinnedActions(mdmPath, preflight)
+	validateMDMSigning(release, preflight)
 	validateAgentRecordings(parse(".depot/workflows/agent-e2e.yml"))
 	fmt.Println("CI and release workflow dependency/privilege contract passed")
 }

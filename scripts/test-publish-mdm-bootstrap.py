@@ -52,7 +52,7 @@ else:
 
 class BootstrapPublicationTest(unittest.TestCase):
     def test_resume_partial_draft_without_overwriting_existing_bytes(self):
-        workflow = Path('.github/workflows/mdm-release.yml').read_text()
+        workflow = Path('.depot/workflows/release.yml').read_text()
         step = workflow.split('- name: Publish the verified bootstrap package', 1)[1]
         script = textwrap.dedent(step.split('run: |\n', 1)[1])
         for existing_draft, expected in [('true', 0), ('false', 1)]:
