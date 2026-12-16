@@ -263,7 +263,7 @@ func TestCodexStopDeliversOptionalUpdateWithoutContinuation(t *testing.T) {
 			} else if err != nil {
 				t.Fatal(err)
 			} else if test.pending && !test.delivered {
-				if len(out) != 1 || out["systemMessage"] != adversarylabs.AdvisoryTerminal(notice) {
+				if len(out) != 1 || out["systemMessage"] != "Doomer 2099.1.1.1-beta.2 is available\nRun npx @doomerlabs/doomer@beta update to upgrade." {
 					t.Fatalf("expected one nonblocking advisory, got %v", out)
 				}
 			} else if len(out) != 0 {
