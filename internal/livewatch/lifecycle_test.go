@@ -273,3 +273,11 @@ func TestQuickServiceTimeoutPreservesFailureDiagnostics(t *testing.T) {
 		})
 	}
 }
+
+func TestQuickLocalDeadlineRemainsVisible(t *testing.T) {
+	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	if quickServiceTimeout(ctx, fmt.Errorf("submit: %w", ctx.Err())) {
+		t.Fatal("local watch deadline was classified as a service timeout")
+	}
+}

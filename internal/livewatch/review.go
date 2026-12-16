@@ -105,11 +105,16 @@ func diffLines(data []byte) []string {
 // timeouts distinct from denials, invalid assessments and local IPC failures.
 const QuickTimedOut = "timed_out"
 
-func quickServiceTimeout(err error) bool {
+func quickServiceTimeout(ctx context.Context, err error) bool {
 	var response *adversarylabs.ResponseError
 	if errors.As(err, &response) {
 		return response.Code == "triage_timeout" || response.StatusCode == http.StatusRequestTimeout ||
 			response.StatusCode == http.StatusGatewayTimeout || response.StatusCode == 524 // Cloudflare origin timeout
+	}
+	// A gateway response identifies the service even if the job is ending.
+	// A transport deadline alone can come from our own watch context.
+	if ctx.Err() != nil {
+		return false
 	}
 	var transport net.Error
 	return errors.Is(err, context.DeadlineExceeded) || errors.As(err, &transport) && transport.Timeout()
@@ -120,7 +125,7 @@ func review(ctx context.Context, client Client, cfg Config, repo string, capture
 	fail := func(err error) Result {
 		cfg.lifecycle.failure("result_delivery", err, cfg.assessment)
 		result.Error = err.Error()
-		if cfg.RequireHypotheses && quickServiceTimeout(err) {
+		if cfg.RequireHypotheses && quickServiceTimeout(ctx, err) {
 			result.Status = QuickTimedOut
 		}
 		return result
