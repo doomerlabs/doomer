@@ -20,13 +20,13 @@ import (
 )
 
 type Faults struct {
-	FailureRate    float64       `json:"failureRate"`
-	FailureCode    int           `json:"failureCode"`
-	DisconnectRate float64       `json:"disconnectRate"`
-	Latency        time.Duration `json:"latency"`
-	Jitter         time.Duration `json:"jitter"`
-	Bandwidth      int64         `json:"bandwidth"`
-	CutAfter       int64         `json:"cutAfter"`
+	FailureRate    float64       `json:"failureRate" yaml:"failureRate"`
+	FailureCode    int           `json:"failureCode" yaml:"failureCode"`
+	DisconnectRate float64       `json:"disconnectRate" yaml:"disconnectRate"`
+	Latency        time.Duration `json:"latency" yaml:"latency"`
+	Jitter         time.Duration `json:"jitter" yaml:"jitter"`
+	Bandwidth      int64         `json:"bandwidth" yaml:"bandwidth"`
+	CutAfter       int64         `json:"cutAfter" yaml:"cutAfter"`
 }
 
 func (f Faults) Validate() error {
@@ -56,6 +56,7 @@ type Service struct {
 	issued        map[string]issuedValue
 	logs          []string
 	logCount      uint64
+	hits, misses  uint64
 	out           io.Writer
 }
 
@@ -73,7 +74,14 @@ func (s *Service) reset() {
 	s.issued = map[string]issuedValue{}
 	s.rng = rand.New(rand.NewSource(s.seed))
 	s.logs = nil
+	s.hits, s.misses = 0, 0
 }
+func (s *Service) Counts() (hits, misses uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.hits, s.misses
+}
+
 func (s *Service) log(line string) {
 	fmt.Fprintln(s.out, s.name, line)
 	if len(s.logs) >= 500 {
@@ -89,6 +97,7 @@ func (s *Service) match(req *http.Request, body []byte, origin string) (*Entry, 
 		return nil, nil, errors.New("invalid query")
 	}
 	_, staticErr := queryKey(req.URL.RawQuery)
+	var sameMethod, samePath bool
 	var matched *Entry
 	var selected *bindings
 	for n := range s.entries {
@@ -96,6 +105,8 @@ func (s *Service) match(req *http.Request, body []byte, origin string) (*Entry, 
 		if len(e.Origins) > 0 && e.Upstream != origin {
 			continue
 		}
+		sameMethod = sameMethod || e.Request.Method == req.Method
+		samePath = samePath || (e.Request.Method == req.Method && (e.Dynamic || e.Request.Path == req.URL.EscapedPath()))
 		if !e.Dynamic && staticErr != nil {
 			continue
 		}
@@ -109,7 +120,13 @@ func (s *Service) match(req *http.Request, body []byte, origin string) (*Entry, 
 		matched, selected = e, b
 	}
 	if matched == nil {
-		return nil, nil, errors.New("no recording matches origin, method, path, parameters, headers and body")
+		if !sameMethod {
+			return nil, nil, errors.New("no recording for this method on the selected origin")
+		}
+		if !samePath {
+			return nil, nil, errors.New("no matching path for this method; check test inspect")
+		}
+		return nil, nil, errors.New("check path variables, parameters, headers and body against test inspect")
 	}
 	return matched, selected, nil
 }
@@ -121,10 +138,16 @@ func (s *Service) next(req *http.Request, body []byte, origin string, port int) 
 	defer s.mu.Unlock()
 	e := &s.entries[0]
 	var b *bindings
+	if s.provider != nil && !providerRoute(e.Kind, req) {
+		s.misses++
+		s.log("MISS " + req.Method + " unknown " + e.Kind + " route")
+		return Response{}, 0, Faults{}, errors.New("unknown provider route")
+	}
 	if s.provider == nil {
 		var err error
 		e, b, err = s.match(req, body, origin)
 		if err != nil {
+			s.misses++
 			s.log("MISS " + req.Method + " " + err.Error())
 			return Response{}, 0, Faults{}, err
 		}
@@ -153,6 +176,8 @@ func (s *Service) next(req *http.Request, body []byte, origin string, port int) 
 		var err error
 		resp, err = s.render(e, b, responses[idx], port)
 		if err != nil {
+			s.misses++
+			s.log("MISS cannot render " + e.ID)
 			return Response{}, 0, Faults{}, err
 		}
 		if idx+1 < len(responses) {
@@ -167,6 +192,7 @@ func (s *Service) next(req *http.Request, body []byte, origin string, port int) 
 	if resp.Status == 0 && !resp.Disconnect {
 		status = "provider"
 	}
+	s.hits++
 	s.log(e.ID + " " + req.Method + " " + status)
 	return resp, wait + delay, f, nil
 }
@@ -191,6 +217,10 @@ func (s *Service) serve(w http.ResponseWriter, r *http.Request, origin string, p
 		var err error
 		body, err = readBody(r.Body)
 		if err != nil {
+			s.mu.Lock()
+			s.misses++
+			s.log("MISS request body too large")
+			s.mu.Unlock()
 			http.Error(w, err.Error(), 413)
 			return
 		}

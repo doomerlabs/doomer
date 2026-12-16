@@ -440,3 +440,8 @@ func validMethod(m string) bool {
 	}
 	return false
 }
+
+func (files Files) Digest() string {
+	data, _ := json.Marshal(files) // Files contains only string keys and values.
+	return fmt.Sprintf("%x", sha256.Sum256(data))
+}
