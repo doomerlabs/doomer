@@ -1,0 +1,104 @@
+name: mdm-preflight
+
+on:
+  pull_request:
+    paths:
+      - '.depot/workflows/mdm-preflight.yml'
+      - '.depot/workflows/release.yml'
+      - 'scripts/verify-ci-contract.go'
+      - 'mdm/**'
+      - 'cmd/mdm*.go'
+      - 'cmd/mdm-bootstrap/**'
+      - 'scripts/prepare-mdm-release.py'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mdm-preflight-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  package-preflight:
+    runs-on: depot-macos-15
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@4dc6199c7b1a012772edbd06daecab0f50c9053c # v6.1.0
+        with:
+          go-version-file: go.mod
+      - name: Build and inspect the unsigned universal installer
+        run: |
+          set -euo pipefail
+          inputs="$RUNNER_TEMP/mdm-preflight"
+          mkdir "$inputs"
+          for arch in arm64 amd64; do
+            CGO_ENABLED=0 GOOS=darwin GOARCH="$arch" make build \
+              BINARY="$inputs/doomer-$arch" VERSION=2099.1.1.1-beta.1
+          done
+          bootstrap_inputs="$inputs/bootstrap"
+          # Exercise the documented script from outside the checkout.
+          (cd "$inputs" && bash "$GITHUB_WORKSPACE/mdm/build-bootstrap-binary.sh" bootstrap)
+          bash mdm/combine-binaries.sh "$inputs"
+          # Release archives are extracted as data before the builder stages them.
+          chmod 0644 "$inputs/doomer"
+          DOOMER_MDM_BOOTSTRAP_VERSION=2099.1.1.1 \
+            mdm/build-pkg.sh bootstrap "$bootstrap_inputs/doomer" codex,claude "$inputs/bootstrap.pkg"
+          mdm/build-pkg.sh runtime "$inputs/doomer" codex,claude "$inputs/runtime.pkg"
+          for kind in bootstrap runtime; do
+            /usr/sbin/pkgutil --expand-full "$inputs/$kind.pkg" "$inputs/expanded-$kind"
+            test -s "$inputs/expanded-$kind/Distribution"
+            sudo /usr/sbin/installer -pkg "$inputs/$kind.pkg" -target /
+          done
+          test -f "$inputs/expanded-bootstrap/component.pkg/Payload/Library/DoomerMDM/installer-identity"
+          /bin/launchctl print system/com.doomerlabs.doomer.mdm.update >/dev/null
+          test ! -e /Library/DoomerMDM/bootstrap-doomer
+          test "$(/usr/local/libexec/doomer-mdm/doomer mdm hook --agent codex)" = '{}'
+          if /Library/DoomerMDM/run-doomer --version > "$inputs/pending" 2>&1; then
+            echo "Bootstrap exposed a runtime before activation" >&2
+            exit 1
+          fi
+          grep -F 'waiting for its first verified runtime' "$inputs/pending"
+          /Library/DoomerMDM/incoming/doomer --version | grep -F 2099.1.1.1-beta.1
+          test ! -e /Library/DoomerMDM/doomer
+          if guard="$(sudo /Library/DoomerMDM/run-doomer mdm update 2>&1)"; then
+            echo "Updater accepted a non-MDM-enrolled macOS runner" >&2
+            exit 1
+          fi
+          grep -F 'require active macOS MDM enrollment' <<< "$guard"
+          # Simulate activation to check that the same launcher now exposes Doomer.
+          sudo /bin/mv /Library/DoomerMDM/incoming/doomer /Library/DoomerMDM/doomer
+          /usr/local/libexec/doomer-mdm/doomer --version | grep -F 2099.1.1.1-beta.1
+
+  verify-package-signature:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [depot-macos-15, depot-macos-26, depot-macos-27]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@4dc6199c7b1a012772edbd06daecab0f50c9053c # v6.1.0
+        with:
+          go-version-file: go.mod
+      - name: Verify a published signed package
+        run: |
+          set -euo pipefail
+          version=2026.11.19.1-beta.4
+          package="$RUNNER_TEMP/Doomer-MDM-$version.pkg"
+          curl --fail --silent --show-error --max-time 60 --header 'X-Doomer-Release-Verification: 1' \
+            "https://downloads.doomer.ai/cli/releases/$version/Doomer-MDM-$version.pkg" \
+            -o "$package"
+          printf '%s  %s\n' a7c6d6f36a10a7a568b4ec28b0fb4a4d4c598f8d1abf9dd3915f17e1621daf89 "$package" \
+            | /usr/bin/shasum -a 256 -c -
+          /usr/bin/sw_vers
+          DOOMER_TEST_MDM_RUNTIME="$package" \
+            DOOMER_TEST_MDM_SIGNER='Developer ID Installer: Marc Campbell (SVB2S5YXF4)' \
+            go test -v ./cmd -run '^TestMDMRealPackageSignature$'

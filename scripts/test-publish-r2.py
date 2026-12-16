@@ -1,7 +1,6 @@
 import importlib.util
 import io
 import json
-import os
 import subprocess
 import sys
 import tarfile
@@ -238,23 +237,6 @@ class PublicationTests(unittest.TestCase):
     def test_signing_failure_allows_cli_publication_and_same_tag_package_retry(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            calls = root / 'calls'
-            clock = root / 'clock'
-            clock.write_text('sleep() { SECONDS=$((SECONDS + $1)); }\n')
-            gh = root / 'gh'
-            gh.write_text(
-                '#!/usr/bin/env bash\n'
-                'printf "%s\\n" "$*" >> "$TEST_CALLS"\n'
-                'if [[ "$1" == api ]]; then\n'
-                '  if (( $(wc -l < "$TEST_CALLS") <= TEST_PENDING_POLLS )); then\n'
-                '    printf "123\\tin_progress\\t\\n"\n'
-                '  else\n'
-                '    printf "123\\tcompleted\\t%s\\n" "$TEST_CONCLUSION"\n'
-                '  fi\n'
-                'fi\n'
-            )
-            gh.chmod(0o755)
-            fetch = Path(__file__).with_name('fetch-mdm-release.sh')
             version = '2026.11.2.1-beta.1'
             cli = root / 'cli'
             cli.mkdir()
@@ -265,32 +247,16 @@ class PublicationTests(unittest.TestCase):
             def verify(url, data):
                 key = 'cli/' + url.removeprefix(publisher.BASE_URL + '/')
                 self.assertEqual(store.data[key], data)
-            env = os.environ | {'PATH': f'{root}:{os.environ["PATH"]}',
-                                'GITHUB_REPOSITORY': 'doomerlabs/doomer',
-                                'GITHUB_REF_NAME': version,
-                                'BASH_ENV': str(clock), 'TEST_PENDING_POLLS': '0',
-                                'TEST_CALLS': str(calls), 'TEST_CONCLUSION': 'failure'}
-            mdm = root / 'artifact'
-            args = ['bash', str(fetch), str(mdm)]
-            failed = subprocess.run(args, env=env, capture_output=True)
-            self.assertNotEqual(failed.returncode, 0)
-            self.assertNotIn('run download', calls.read_text())
             publisher.publish(store, publisher.RELEASE_BUCKET, cli, version, verify)
             pointer = store.data['cli/beta.json']
             self.assertEqual(json.loads(pointer)['version'], version)
             self.assertNotIn(package_key, store.data)
             first_writes = list(store.writes)
-            calls.unlink()
-            env['TEST_CONCLUSION'] = 'success'
-            env['TEST_PENDING_POLLS'] = str(85 * 60 // 15)
-            subprocess.run(args, env=env, check=True, timeout=20)
-            commands = calls.read_text().splitlines()
-            self.assertEqual(len(commands), int(env['TEST_PENDING_POLLS']) + 2)
-            commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
-            self.assertIn(f'head_sha={commit}', commands[0])
-            self.assertIn(f'Sign MDM installer {version}', commands[0])
-            self.assertIn(f'run download 123 --repo doomerlabs/doomer --name mdm-{version}', commands[-1])
+            mdm = root / 'artifact'
             mdm.mkdir()
+            with self.assertRaisesRegex(ValueError, 'Unexpected MDM artifact membership'):
+                publisher.publish_mdm(store, publisher.RELEASE_BUCKET, cli, mdm, version, verify)
+            self.assertEqual(store.writes, first_writes)
             package = b'xar!signed-pkg-placeholder'
             (mdm / package_name).write_bytes(package)
             prepare = Path(__file__).with_name('prepare-mdm-release.py')

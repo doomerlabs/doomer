@@ -2,7 +2,7 @@ name: release
 
 on:
   push:
-    tags: ["20*.*.*"]
+    tags: ["20*.*.*", "mdm-bootstrap-20*.*.*"]
 
 concurrency:
   group: release-${{ github.ref_name }}
@@ -13,6 +13,7 @@ permissions:
 
 jobs:
   build-and-test:
+    if: startsWith(github.ref, 'refs/tags/20')
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -144,7 +145,6 @@ jobs:
     timeout-minutes: 40
     environment: release
     permissions:
-      actions: read
       contents: read
     env:
       GITHUB_REF_NAME: ${{ github.ref_name }}
@@ -186,14 +186,125 @@ jobs:
           DOOMER_RELEASE_SIGNING_KEY: ${{ secrets.DOOMER_RELEASE_SIGNING_KEY }}
         run: /tmp/doomer-r2-venv/bin/python scripts/publish-r2.py
 
+  # Bootstrap tags skip the entire CLI build and publication chain.
+  sign:
+    needs: publish-github
+    if: >-
+      ${{ !cancelled() && github.event_name == 'push' &&
+          ((startsWith(github.ref, 'refs/tags/20') && needs.publish-github.result == 'success') ||
+           (startsWith(github.ref, 'refs/tags/mdm-bootstrap-20') && needs.publish-github.result == 'skipped')) }}
+    runs-on: depot-macos-15
+    timeout-minutes: 30
+    environment: mdm-release
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify immutable tag checkout
+        run: |
+          case "$GITHUB_REF_NAME" in
+            mdm-bootstrap-*) scripts/verify-release-ref.sh --mdm-bootstrap ;;
+            *) scripts/verify-release-ref.sh ;;
+          esac
+      - uses: actions/setup-go@4dc6199c7b1a012772edbd06daecab0f50c9053c # v6.1.0
+        if: startsWith(github.ref_name, 'mdm-bootstrap-')
+        with:
+          go-version-file: go.mod
+      - name: Build the independent bootstrap input
+        if: startsWith(github.ref_name, 'mdm-bootstrap-')
+        run: |
+          set -euo pipefail
+          bash mdm/build-bootstrap-binary.sh "$RUNNER_TEMP/mdm-inputs"
+      - name: Download published CLI bundle
+        if: startsWith(github.ref_name, '20')
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-${{ github.ref_name }}
+          path: ${{ runner.temp }}/mdm-inputs
+      - name: Verify published CLI inputs and combine architectures
+        if: startsWith(github.ref_name, '20')
+        run: |
+          set -euo pipefail
+          inputs="$RUNNER_TEMP/mdm-inputs"
+          python3 scripts/prepare-mdm-release.py "$GITHUB_REF_NAME" "$(git rev-parse HEAD)" "$inputs"
+          bash mdm/combine-binaries.sh "$inputs"
+      - name: Sign and verify the macOS installer
+        env:
+          MDM_INSTALLER_P12_BASE64: ${{ secrets.MDM_INSTALLER_P12_BASE64 }}
+          MDM_INSTALLER_P12_PASSWORD: ${{ secrets.MDM_INSTALLER_P12_PASSWORD }}
+        run: |
+          set -euo pipefail
+          inputs="$RUNNER_TEMP/mdm-inputs"
+          mkdir "$RUNNER_TEMP/mdm-artifact"
+          if [[ "$GITHUB_REF_NAME" == mdm-bootstrap-* ]]; then
+            version="${GITHUB_REF_NAME#mdm-bootstrap-}"
+            DOOMER_MDM_BOOTSTRAP_VERSION="$version" mdm/sign-release-pkg.sh bootstrap "$inputs/doomer" \
+              "$RUNNER_TEMP/mdm-artifact/Doomer-MDM-Bootstrap-$version.pkg"
+          else
+            mdm/sign-release-pkg.sh runtime "$inputs/doomer" "$RUNNER_TEMP/mdm-artifact/Doomer-MDM-$GITHUB_REF_NAME.pkg"
+          fi
+      - name: Record installer provenance
+        if: startsWith(github.ref_name, '20')
+        run: |
+          set -euo pipefail
+          inputs="$RUNNER_TEMP/mdm-inputs"
+          package="$RUNNER_TEMP/mdm-artifact/Doomer-MDM-$GITHUB_REF_NAME.pkg"
+          python3 scripts/prepare-mdm-release.py "$GITHUB_REF_NAME" "$(git rev-parse HEAD)" "$inputs" \
+            --record-package "$package" --runtime-only
+      - name: Retain signed installer
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: mdm-${{ github.ref_name }}
+          path: ${{ runner.temp }}/mdm-artifact/
+          if-no-files-found: error
+          retention-days: 90
+
+  verify-package-signature:
+    needs: sign
+    if: ${{ !cancelled() && needs.sign.result == 'success' }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [depot-macos-15, depot-macos-26, depot-macos-27]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@4dc6199c7b1a012772edbd06daecab0f50c9053c # v6.1.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: mdm-${{ github.ref_name }}
+          path: ${{ runner.temp }}/mdm-artifact
+      - name: Verify the signed release packages
+        run: |
+          set -euo pipefail
+          artifacts="$RUNNER_TEMP/mdm-artifact"
+          if [[ "$GITHUB_REF_NAME" == mdm-bootstrap-* ]]; then
+            version="${GITHUB_REF_NAME#mdm-bootstrap-}"
+            pkg="$artifacts/Doomer-MDM-Bootstrap-$version.pkg"
+            expanded="$RUNNER_TEMP/expanded-bootstrap"
+            /usr/sbin/pkgutil --expand-full "$pkg" "$expanded"
+            identity="$(cat "$expanded/component.pkg/Payload/Library/DoomerMDM/installer-identity")"
+          else
+            pkg="$artifacts/Doomer-MDM-$GITHUB_REF_NAME.pkg"
+            # The signing job already compared this certificate to the signing keychain.
+            identity="$(LC_ALL=C /usr/sbin/pkgutil --check-signature "$pkg" | sed -n 's/^[[:space:]]*1\. //p')"
+          fi
+          /usr/bin/sw_vers
+          DOOMER_TEST_MDM_RUNTIME="$pkg" DOOMER_TEST_MDM_SIGNER="$identity" go test -v ./cmd -run '^TestMDMRealPackageSignature$'
+
   publish-mdm-r2:
-    needs: [publish-github, publish-r2]
+    needs: [publish-github, publish-r2, verify-package-signature]
     runs-on: ubuntu-24.04
-    # Allow 120 minutes of polling plus time for setup and publication.
-    timeout-minutes: 140
+    timeout-minutes: 40
     environment: release
     permissions:
-      actions: read
       contents: read
     env:
       GITHUB_REF_NAME: ${{ github.ref_name }}
@@ -222,10 +333,11 @@ jobs:
           GH_TOKEN: ""
           HOMEBREW_TAP_TOKEN: ""
         run: scripts/publish-homebrew.sh
-      - name: Fetch signed MDM release artifact
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: scripts/fetch-mdm-release.sh "$RUNNER_TEMP/doomer-mdm-release"
+      - name: Download verified MDM installer
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: mdm-${{ github.ref_name }}
+          path: ${{ runner.temp }}/doomer-mdm-release
       - name: Install R2 publishing client
         run: |
           python3 -m venv /tmp/doomer-r2-venv
@@ -237,3 +349,48 @@ jobs:
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
         run: /tmp/doomer-r2-venv/bin/python scripts/publish-r2.py --mdm-dir "$RUNNER_TEMP/doomer-mdm-release"
+
+  publish-bootstrap:
+    needs: verify-package-signature
+    if: ${{ !cancelled() && needs.verify-package-signature.result == 'success' && startsWith(github.ref_name, 'mdm-bootstrap-') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: mdm-${{ github.ref_name }}
+          path: ${{ runner.temp }}/mdm-artifact
+      - name: Publish the verified bootstrap package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/mdm-artifact"
+          version="${GITHUB_REF_NAME#mdm-bootstrap-}"
+          pkg="Doomer-MDM-Bootstrap-$version.pkg"
+          sha256sum "$pkg" > checksums.txt
+          if ! gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --latest=false \
+              --title "Doomer MDM Bootstrap $version"
+          fi
+          draft="$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)"
+          names="$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
+          if [[ -n "$names" ]] && grep -Fvx -e "$pkg" -e checksums.txt <<< "$names"; then
+            echo "Unexpected bootstrap release assets." >&2
+            exit 1
+          fi
+          published="$(mktemp -d)"
+          for asset in "$pkg" checksums.txt; do
+            if ! grep -Fxq -- "$asset" <<< "$names"; then
+              # Published releases are immutable. A draft can resume an incomplete upload.
+              test "$draft" = true
+              gh release upload "$GITHUB_REF_NAME" "$asset" --repo "$GITHUB_REPOSITORY"
+            fi
+            gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern "$asset" --dir "$published"
+            cmp "$asset" "$published/$asset"
+          done
+          if [[ "$draft" == true ]]; then
+            gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false
+          fi

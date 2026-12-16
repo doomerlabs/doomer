@@ -196,7 +196,7 @@ security_tooling() {
   tar -xJf "$archive" -C "$tmp"
   shellcheck_bin="$tmp/shellcheck-v${SHELLCHECK_VERSION}/shellcheck"
   if [[ ! -x "$actionlint_bin" || ! -x "$shellcheck_bin" ]]; then fail "tool extraction failed"; fi
-  PATH="$tmp:$tmp/shellcheck-v${SHELLCHECK_VERSION}:$PATH" "$actionlint_bin" .depot/workflows/*.yml
+  PATH="$tmp:$tmp/shellcheck-v${SHELLCHECK_VERSION}:$PATH" "$actionlint_bin" -config-file .depot/actionlint.yaml .depot/workflows/*.yml
   "$shellcheck_bin" scripts/*.sh
   log "govulncheck ${GOVULNCHECK_VERSION}"
   tool_mod_cache="${GOMODCACHE:-$(go env GOMODCACHE)}"

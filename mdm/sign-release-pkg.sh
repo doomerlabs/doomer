@@ -39,7 +39,9 @@ export LC_ALL=C
   echo "Expected one valid Developer ID Installer identity." >&2
   exit 1
 }
-/usr/bin/lipo "$2" -verify_arch arm64 x86_64
+# Some lipo versions parse a second architecture as another input file.
+/usr/bin/lipo "$2" -verify_arch arm64
+/usr/bin/lipo "$2" -verify_arch x86_64
 DOOMER_PKG_SIGN_IDENTITY="$identity" DOOMER_PKG_SIGN_KEYCHAIN="$keychain" \
   "$(dirname "$0")/build-pkg.sh" "$1" "$2" codex,claude "$3"
 signature="$(/usr/sbin/pkgutil --check-signature "$3")"
