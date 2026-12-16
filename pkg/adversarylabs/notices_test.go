@@ -647,3 +647,19 @@ func TestNoticeUrgencyMarkers(t *testing.T) {
 		}
 	}
 }
+
+func TestAdvisoryCodexUpdate(t *testing.T) {
+	n := ClientNotice{Kind: "update", Severity: "available", Channel: "stable", RecommendedVersion: "2026.12.15.1", Message: "A new stable release is available."}
+	const title = "Doomer 2026.12.15.1 is available"
+	if got := AdvisoryCodex(n); got != title+"\nRun npx @doomerlabs/doomer@latest update to upgrade." {
+		t.Fatal(got)
+	}
+	n.ManagedInstall = true
+	if got := AdvisoryCodex(n); got != title {
+		t.Fatal(got)
+	}
+	n.Message = "Contact your administrator."
+	if got := AdvisoryCodex(n); got != "Doomer update available\nContact your administrator.\nVersion: 2026.12.15.1" {
+		t.Fatal(got)
+	}
+}

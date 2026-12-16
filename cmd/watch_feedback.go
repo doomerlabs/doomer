@@ -241,7 +241,7 @@ func codexStopFeedback(result livewatch.Response, stopActive bool) map[string]an
 		if notice.Blocking && report.Complete && !stopActive {
 			return map[string]any{"decision": "block", "reason": "Doomer has an advisory awaiting delivery."}
 		}
-		messages = append(messages, adversarylabs.AdvisoryTerminal(notice))
+		messages = append(messages, adversarylabs.AdvisoryCodex(notice))
 	}
 	if len(messages) > 0 {
 		return map[string]any{"systemMessage": strings.Join(messages, "\n\n")}

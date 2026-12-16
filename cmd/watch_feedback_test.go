@@ -281,7 +281,7 @@ func TestAdvisoryRequiresExplicitDisplayAcknowledgement(t *testing.T) {
 	pending := result
 	pending.HypothesisRequests = []livewatch.HypothesisRequest{{ID: "denied"}}
 	for _, out := range []map[string]any{codexStopFeedback(result, true), codexStopFeedback(pending, false)} {
-		if len(out) != 1 || out["systemMessage"] != adversarylabs.AdvisoryTerminal(result.Notices[0]) {
+		if len(out) != 1 || out["systemMessage"] != "Doomer advisory · Info\nAn announcement, not a command" {
 			t.Fatalf("blocking notice was lost or reopened a turn: %v", out)
 		}
 	}

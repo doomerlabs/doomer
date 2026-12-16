@@ -538,6 +538,20 @@ func AdvisoryMarkdown(n ClientNotice) string {
 	return result + "---"
 }
 
+// AdvisoryCodex renders plain text inside the native systemMessage banner.
+func AdvisoryCodex(n ClientNotice) string {
+	// Only collapse standard release copy. Preserve custom guidance and warnings.
+	if n.Kind == "update" && n.Severity == "available" && n.RecommendedVersion != "" &&
+		!n.Blocking && !n.Cached && n.Deadline == nil && n.Message == "A new "+n.Channel+" release is available." {
+		text := "Doomer " + n.RecommendedVersion + " is available"
+		if !n.ManagedInstall {
+			text += "\nRun " + updateCommand(n) + " to upgrade."
+		}
+		return text
+	}
+	return noticeHeading(n) + "\n" + strings.Join(advisoryLines(n), "\n")
+}
+
 // Fixed-width, uncolored framing works in terminals and captured plain-text logs.
 func AdvisoryTerminal(n ClientNotice) string {
 	lines := []string{"╭─ " + noticeHeading(n)}
